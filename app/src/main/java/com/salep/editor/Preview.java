@@ -30,6 +30,7 @@ final class Preview extends Ui implements Player.Listener {
     private boolean active, dirty, replacing;
     private long stopAt = Long.MAX_VALUE;
     private Titles.Live titles;
+    private LayerPreview layers;
     final FrameLayout stage;
 
     Preview(Editor editor) {
@@ -60,6 +61,7 @@ final class Preview extends Ui implements Player.Listener {
             p.height = height;
             surface.setLayoutParams(p);
             if (titles != null) titles.setLayoutParams(new FrameLayout.LayoutParams(p));
+            if (layers != null) layers.setLayoutParams(new FrameLayout.LayoutParams(p));
         }
     }
 
@@ -89,7 +91,31 @@ final class Preview extends Ui implements Player.Listener {
         release();
     }
 
+    boolean playing() { return player != null && player.isPlaying(); }
+
+    void syncLayers() {
+        if (!active) return;
+        if (editor.display().layers.isEmpty()) {
+            releaseLayers();
+            return;
+        }
+        if (layers == null) {
+            layers = new LayerPreview(editor);
+            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) surface.getLayoutParams();
+            stage.addView(layers, titles == null ? 1 : 2, new FrameLayout.LayoutParams(params));
+        }
+        layers.sync(playing());
+    }
+
+    private void releaseLayers() {
+        if (layers == null) return;
+        layers.release();
+        stage.removeView(layers);
+        layers = null;
+    }
+
     private void release() {
+        releaseLayers();
         if (player != null) {
             player.removeListener(this);
             player.release();
@@ -132,8 +158,9 @@ final class Preview extends Ui implements Player.Listener {
             }
             int[] canvas = p.canvas(0);
             int shortSide = Math.min(720, Math.min(canvas[0], canvas[1]));
-            player.setComposition(Montage.build(p, shortSide, 30), Math.min(p.cursor, p.duration() - 1));
+            player.setComposition(Montage.basePreview(p, shortSide), Math.min(p.cursor, p.duration() - 1));
             if (player.getPlaybackState() == Player.STATE_IDLE) player.prepare();
+            syncLayers();
         } catch (RuntimeException e) {
             failed(e);
         }
@@ -141,6 +168,7 @@ final class Preview extends Ui implements Player.Listener {
 
     void pause() {
         stopAt = Long.MAX_VALUE;
+        if (layers != null) layers.pause();
         if (player != null && player.getPlayWhenReady()) player.pause();
         main.removeCallbacks(tick);
         editor.playState(false);
@@ -157,7 +185,11 @@ final class Preview extends Ui implements Player.Listener {
         if (dirty || player == null) load();
         if (player == null) return;
         if (player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED) {
+            long at = player.getCurrentPosition();
             pause();
+            // A busy decoder can be displaying an older frame than the playback clock.
+            // Align the paused frame with the insets without seeking on every playback tick.
+            if (layers != null) editor.seek(at);
             return;
         }
         if (player.getPlaybackState() == Player.STATE_ENDED ||
@@ -210,6 +242,7 @@ final class Preview extends Ui implements Player.Listener {
         if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
             main.removeCallbacks(tick);
             if (player.isPlaying()) main.post(tick);
+            else if (layers != null) layers.pause();
         }
     }
 

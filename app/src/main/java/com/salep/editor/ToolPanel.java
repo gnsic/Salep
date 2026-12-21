@@ -15,8 +15,10 @@ import java.util.function.IntFunction;
 
 final class ToolPanel extends Ui {
     static final int TRIM = 0, SPEED = 1, AUDIO = 2, COLOR = 3, CROP = 4, TEXT_TOOL = 5,
-            ORDER = 6, MUSIC = 7, TRANSITION = 8;
-    private static final String[] TITLES = {"Kırp", "Hız", "Ses", "Renk", "Kadraj", "Metin", "Sırala", "Müzik", "Geçiş"};
+            ORDER = 6, MUSIC = 7, TRANSITION = 8, LAYER_LAYOUT = 9, LAYER_TRIM = 10,
+            LAYER_TIME = 11, LAYER_AUDIO = 12;
+    private static final String[] TITLES = {"Kırp", "Hız", "Ses", "Renk", "Kadraj", "Metin",
+            "Sırala", "Müzik", "Geçiş", "Yerleşim", "Katmanı kırp", "Katman zamanı", "Katman sesi"};
     private final Editor editor;
     private final int type, index;
     private final LinearLayout body;
@@ -26,6 +28,9 @@ final class ToolPanel extends Ui {
     private int tab, cut;
     private boolean lastFrame;
     private final Project.Clip clip;
+    final Project.Layer layer;
+    private SeekBar sizeBar;
+    private LinearLayout corners;
     private final long sourceTime;
     final LinearLayout view;
     final Project draft;
@@ -37,8 +42,9 @@ final class ToolPanel extends Ui {
         this.type = type;
         draft = editor.project.copy();
         index = draft.currentIndex();
-        clip = draft.current();
-        sourceTime = clip.sourceAt(draft.cursor - draft.start(index));
+        layer = type >= LAYER_LAYOUT ? draft.layers.get(editor.selectedLayer) : null;
+        clip = layer == null ? draft.current() : layer.clip;
+        sourceTime = sourceNow();
         view = column();
         view.setBackgroundColor(PANEL);
         LinearLayout header = add(view, row(), MATCH, 54);
@@ -65,6 +71,10 @@ final class ToolPanel extends Ui {
 
     void open() {
         cut = index > 0 && index == draft.clips.size() - 1 ? index : index + 1;
+        if (layer != null && !layer.contains(draft.cursor)) {
+            draft.cursor = Math.min(layer.start, draft.duration() - 1);
+            editor.seek(draft.cursor);
+        }
         if (type == TRANSITION) {
             previewCut();
             editor.seek(draft.cursor);
@@ -87,7 +97,7 @@ final class ToolPanel extends Ui {
         range = null;
         editor.preview.stage.setOnTouchListener(null);
         switch (type) {
-            case TRIM -> range = new Range(null);
+            case TRIM, LAYER_TRIM -> range = new Range(null);
             case SPEED -> speedControls();
             case AUDIO -> audio();
             case COLOR -> colors();
@@ -96,6 +106,9 @@ final class ToolPanel extends Ui {
             case ORDER -> order();
             case MUSIC -> music();
             case TRANSITION -> transition();
+            case LAYER_LAYOUT -> layerLayout();
+            case LAYER_TIME -> layerTime();
+            case LAYER_AUDIO -> layerAudio();
         }
     }
 
@@ -104,11 +117,22 @@ final class ToolPanel extends Ui {
         if (titles != null) titles.position();
     }
 
-    private long sourceNow() { return clip.sourceAt(draft.cursor - draft.start(index)); }
+    private long sourceNow() { return clip.sourceAt(draft.cursor - (layer == null ? draft.start(index) : layer.start)); }
+    private void anchor(long source) {
+        if (layer == null) draft.anchor(index, source);
+        else draft.cursor = Math.min(draft.duration() - 1,
+                layer.start + Math.min(clip.localAt(source), clip.length() - 1));
+    }
     private long frame() { return Math.max(1, Math.round(1000 / Math.max(1, clip.fps))); }
 
     private void modified() {
         changed = true;
+        if (layer != null) {
+            editor.pause();
+            if (type == LAYER_TRIM || type == LAYER_TIME) editor.seek(draft.cursor);
+            else editor.preview.syncLayers();
+            return;
+        }
         if (titles != null) {
             editor.pause();
             if (selected != null && tab != 1) showSelected();
@@ -150,8 +174,20 @@ final class ToolPanel extends Ui {
                 selected.to = clip.out;
             }
             case TRANSITION -> draft.transition(cut, 0);
+            case LAYER_LAYOUT -> {
+                layer.x = layer.lane == 0 ? 94 : 6;
+                layer.y = layer.lane == 0 ? 7 : 93;
+                layer.size = 38;
+                layer.opacity = 100;
+            }
+            case LAYER_TIME -> draft.moveLayer(layer, draft.earliest(layer));
+            case LAYER_AUDIO -> clip.volume = 0;
+            case LAYER_TRIM -> {
+                clip.in = 0;
+                clip.out = Math.min(clip.duration, layerRoom());
+            }
         }
-        draft.anchor(index, sourceTime);
+        anchor(sourceTime);
         controls();
         modified();
     }
@@ -165,7 +201,8 @@ final class ToolPanel extends Ui {
         slider.setMin(min);
         slider.setMax(max);
         slider.setProgress(value);
-        TextView number = add(line, label(format.apply(value), 14, ACCENT, true), 56, MATCH);
+        TextView number = add(line, label(format.apply(value), 14, ACCENT, true),
+                type == LAYER_TIME ? 81 : 56, MATCH);
         number.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int n, boolean user) {
@@ -201,7 +238,10 @@ final class ToolPanel extends Ui {
         }
 
         private long from() { return title == null ? clip.in : Math.max(low, title.from); }
-        private long to() { return title == null ? clip.out : Math.min(high, title.to); }
+        private long to() {
+            if (layer != null) return Math.min(clip.out, clip.in + layerRoom());
+            return title == null ? clip.out : Math.min(high, title.to);
+        }
 
         private TextView endpoint(boolean left) {
             String name = left ? "Başlangıç" : "Bitiş";
@@ -227,14 +267,14 @@ final class ToolPanel extends Ui {
             strip.position(sourceNow());
             start.setText(exact(title == null ? from() : clip.localAt(from())));
             end.setText(exact(title == null ? to() : clip.localAt(to())));
-            if (length != null) length.setText("Seçili süre    " + exact(clip.length()));
+            if (length != null) length.setText("Seçili süre    " + exact(layer == null ? clip.length() : to() - from()));
         }
 
         @Override public void edge(boolean left, long time) {
             long a = from(), b = to();
             long minimum = Math.min(Project.MIN_CLIP, b - a);
-            if (left) a = Project.clamp(time, low, b - minimum);
-            else b = Project.clamp(time, a + minimum, high);
+            if (left) a = Project.clamp(time, layer == null ? low : Math.max(low, b - layerRoom()), b - minimum);
+            else b = Project.clamp(time, a + minimum, layer == null ? high : Math.min(high, a + layerRoom()));
             long target = left ? a : Math.max(a, b - frame());
             if (a == from() && b == to()) {
                 scrub(target);
@@ -245,16 +285,92 @@ final class ToolPanel extends Ui {
                 clip.out = b;
             } else if (left) title.from = a;
             else title.to = b;
-            draft.anchor(index, target);
+            anchor(target);
             refresh();
             modified();
         }
 
         @Override public void scrub(long sourceTime) {
             editor.pause();
-            draft.anchor(index, sourceTime);
+            anchor(sourceTime);
             editor.seek(draft.cursor);
         }
+    }
+
+    private long layerRoom() {
+        return Math.max(1, Math.min(draft.duration(), draft.nextStart(layer.lane, layer.start)) - layer.start);
+    }
+
+    boolean canPlaceLayer() { return type == LAYER_LAYOUT; }
+
+    void placementChanged() {
+        changed = true;
+        sizeBar.setProgress(layer.size);
+        markChoice(corners, -1);
+    }
+
+    private void layerLayout() {
+        add(body, body("Videoyu sürükle veya iki parmakla boyutlandır."), MATCH, WRAP);
+        space(body, 10);
+        int[] horizontal = {6, 94, 50, 6, 94}, vertical = {7, 7, 50, 93, 93};
+        int chosen = -1;
+        for (int i = 0; i < horizontal.length; i++) {
+            if (layer.x == horizontal[i] && layer.y == vertical[i]) chosen = i;
+        }
+        corners = add(body, choices(new String[]{"Sol üst", "Sağ üst", "Orta", "Sol alt", "Sağ alt"},
+                chosen, n -> {
+                    layer.x = horizontal[n];
+                    layer.y = vertical[n];
+                    modified();
+                }), MATCH, 42);
+        space(body, 6);
+        sizeBar = slider("Boyut", 10, 100, layer.size, n -> "%" + n, n -> layer.size = n);
+        slider("Opaklık", 1, 100, layer.opacity, n -> "%" + n, n -> layer.opacity = n);
+    }
+
+    private void layerTime() {
+        TextView end = add(body, label("", 14, MUTED, false), MATCH, 34);
+        Runnable refresh = () -> end.setText("Bitiş    " + exact(Math.min(layer.end(), draft.duration()))
+                + "     ·     Süre    " + exact(Math.min(clip.length(), layerRoom())));
+        refresh.run();
+        int min = (int) draft.earliest(layer), max = (int) draft.latest(layer);
+        SeekBar time = slider("Başlangıç", min, max, (int) layer.start, Ui::exact, n -> {
+            draft.moveLayer(layer, n);
+            draft.cursor = layer.start;
+            refresh.run();
+        });
+        enabled(time, max > min);
+        LinearLayout line = add(body, row(), MATCH, 44);
+        add(line, icon(R.drawable.ic_previous, "Katmanı bir kare geri al", TEXT,
+                () -> moveLayer(layer.start - frame())), 44, MATCH);
+        weight(line, button("Çizgide başlat", CONTROL, TEXT, () -> moveLayer(editor.project.cursor)), 40);
+        add(line, icon(R.drawable.ic_next, "Katmanı bir kare ileri al", TEXT,
+                () -> moveLayer(layer.start + frame())), 44, MATCH);
+        space(body, 12);
+        add(body, button("Katmanı oynat", TINT, ACCENT, () -> editor.preview.playRange(layer.start,
+                Math.min(layer.end(), draft.duration()) - 1)), MATCH, 44);
+    }
+
+    private void moveLayer(long start) {
+        draft.moveLayer(layer, start);
+        draft.cursor = layer.start;
+        controls();
+        modified();
+    }
+
+    private void layerAudio() {
+        add(body, label(clip.name, 14, MUTED, true), MATCH, 34);
+        LinearLayout presets = add(body, choices(new String[]{"Sessiz", "%25", "%50", "%75", "%100"},
+                clip.volume % 25 == 0 ? clip.volume / 25 : -1, n -> {
+                    clip.volume = n * 25;
+                    controls();
+                    modified();
+                }), MATCH, 42);
+        space(body, 8);
+        slider("Ses", 0, 100, clip.volume, n -> "%" + n, n -> {
+            clip.volume = n;
+            markChoice(presets, n % 25 == 0 ? n / 25 : -1);
+        });
     }
 
     private void speedControls() {

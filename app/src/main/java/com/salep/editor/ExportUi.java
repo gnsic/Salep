@@ -34,6 +34,9 @@ final class ExportUi extends Ui {
         TextView description = add(box, label("", 14, MUTED, false), MATCH, 28);
         boolean audio = project.music != null && project.music.volume > 0;
         for (Project.Clip clip : project.clips) audio |= clip.hasAudio && clip.volume > 0;
+        for (Project.Layer l : project.layers) {
+            audio |= !l.hidden && l.start < project.duration() && l.clip.hasAudio && l.clip.volume > 0;
+        }
         double audioMbps = audio ? .128 : 0;
         long duration = project.duration();
         TextView bitrateValue = label("", 14, ACCENT, true);

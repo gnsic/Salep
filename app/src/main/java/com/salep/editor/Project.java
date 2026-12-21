@@ -15,6 +15,7 @@ final class Project {
     String id;
     String name = "";
     ArrayList<Clip> clips = new ArrayList<>();
+    ArrayList<Layer> layers = new ArrayList<>();
     int ratio;
     // Milliseconds across a cut. Positive = black, negative = white, zero = hard cut.
     int outro;
@@ -43,6 +44,43 @@ final class Project {
         boolean loop = true;
 
         Music() { volume = 35; }
+    }
+
+    /** An independent, real-time clip on the project clock. Lane 1 is in front of lane 0. */
+    static final class Layer {
+        Clip clip;
+        long start;
+        int lane;
+        int x = 94, y = 7, size = 38, opacity = 100;
+        boolean hidden;
+
+        long end() { return start + clip.out - clip.in; }
+        boolean contains(long ms) { return ms >= start && ms < end(); }
+
+        Layer copy() {
+            Layer l = new Layer();
+            l.clip = clip.copy();
+            l.start = start;
+            l.lane = lane;
+            l.x = x;
+            l.y = y;
+            l.size = size;
+            l.opacity = opacity;
+            l.hidden = hidden;
+            return l;
+        }
+
+        // The coordinates describe the available travel of the fitted rectangle.
+        // Preview and export use the same geometry, including portrait phone footage.
+        void bounds(int width, int height, int[] rect) {
+            double scale = Math.min((double) width / clip.width, (double) height / clip.height) * size / 100;
+            int w = Math.max(1, Math.min(width, (int) Math.round(clip.width * scale)));
+            int h = Math.max(1, Math.min(height, (int) Math.round(clip.height * scale)));
+            rect[0] = Math.round((width - w) * x / 100f);
+            rect[1] = Math.round((height - h) * y / 100f);
+            rect[2] = w;
+            rect[3] = h;
+        }
     }
 
     /** Times live on the source. Trimming, changing speed and reordering keep text on its frame. */
@@ -121,12 +159,14 @@ final class Project {
         p.cursor = cursor;
         if (music != null) p.music = (Music) music.clone();
         for (Clip c : clips) p.clips.add(c.copy());
+        for (Layer l : layers) p.layers.add(l.copy());
         return p;
     }
 
     Set<String> sources() {
         Set<String> uris = new HashSet<>();
         for (Clip c : clips) uris.add(c.uri);
+        for (Layer l : layers) uris.add(l.clip.uri);
         if (music != null) uris.add(music.uri);
         return uris;
     }
@@ -153,6 +193,106 @@ final class Project {
 
     int currentIndex() { return indexAt(cursor); }
     Clip current() { return clips.get(currentIndex()); }
+
+    int laneCount() {
+        int count = 0;
+        for (Layer l : layers) count = Math.max(count, l.lane + 1);
+        return count;
+    }
+
+    int layerAt(int lane, long time) {
+        for (int i = 0; i < layers.size(); i++) {
+            Layer l = layers.get(i);
+            if (l.lane == lane && l.contains(time)) return i;
+        }
+        return -1;
+    }
+
+    long nextStart(int lane, long time) {
+        long next = Long.MAX_VALUE;
+        for (Layer l : layers) {
+            if (l.lane == lane && l.start > time) next = Math.min(next, l.start);
+        }
+        return next;
+    }
+
+    /** Share a decoder between consecutive clips in a lane. Never overwrite another clip. */
+    int addLayer(Clip source) {
+        long duration = duration();
+        long length = Math.min(source.out - source.in, duration);
+        if (length < MIN_CLIP) return -1;
+        long at = cursor > duration - MIN_CLIP ? duration - length : cursor;
+        int lane = -1;
+        long best = 0;
+        for (int i = 0; i < 2; i++) {
+            if (layerAt(i, at) >= 0) continue;
+            long room = Math.min(duration, nextStart(i, at)) - at;
+            if (room > best) {
+                best = room;
+                lane = i;
+            }
+            if (best >= length) break;
+        }
+        if (best < MIN_CLIP) return -1;
+        Layer l = new Layer();
+        l.start = at;
+        l.lane = lane;
+        int other = layerAt(1 - lane, at);
+        if (other >= 0) {
+            Layer visible = layers.get(other);
+            l.x = visible.x > 50 ? 6 : 94;
+            l.y = visible.y > 50 ? 7 : 93;
+        } else if (lane == 1) { l.x = 6; l.y = 93; }
+        Clip c = l.clip = new Clip();
+        c.name = source.name;
+        c.uri = source.uri;
+        c.width = source.width;
+        c.height = source.height;
+        c.duration = source.duration;
+        c.in = source.in;
+        c.out = c.in + Math.min(best, length);
+        c.volume = 0;
+        c.fps = source.fps;
+        c.hasAudio = source.hasAudio;
+        layers.add(l);
+        cursor = at;
+        return layers.size() - 1;
+    }
+
+    long earliest(Layer layer) {
+        long min = 0;
+        for (Layer l : layers) {
+            if (l.lane == layer.lane && l.start < layer.start) min = Math.max(min, l.end());
+        }
+        return min;
+    }
+
+    long latest(Layer l) {
+        return Math.max(earliest(l), Math.min(duration() - MIN_CLIP,
+                nextStart(l.lane, l.start) - (l.end() - l.start)));
+    }
+
+    void moveLayer(Layer layer, long ms) {
+        long offset = clamp(cursor - layer.start, 0, layer.clip.length() - 1);
+        layer.start = clamp(ms, earliest(layer), latest(layer));
+        cursor = Math.min(duration() - 1, layer.start + offset);
+    }
+
+    int splitLayer(int index) {
+        Layer l = layers.get(index);
+        if (cursor - l.start < MIN_CLIP || Math.min(duration(), l.end()) - cursor < MIN_CLIP) return -1;
+        Layer right = l.copy();
+        right.start = cursor;
+        l.clip.out = right.clip.in = l.clip.in + cursor - l.start;
+        layers.add(right);
+        return layers.size() - 1;
+    }
+
+    void removeLayer(int index) {
+        layers.remove(index);
+        for (Layer l : layers) if (l.lane == 0) return;
+        for (Layer l : layers) l.lane = 0;
+    }
 
     int transition(int cut) { return cut == clips.size() ? outro : clips.get(cut).entry; }
 

@@ -64,6 +64,70 @@ public class ProjectTest {
         assertFalse(t.box);
     }
 
+    @Test public void oldDraftStartsWithNoOverlayTracks() {
+        Project p = new Gson().fromJson("{\"clips\":[{\"duration\":500,\"out\":500}]}", Project.class);
+        assertTrue(p.layers.isEmpty());
+        assertEquals(0, p.laneCount());
+        assertEquals(500, p.copy().duration());
+    }
+
+    @Test public void overlayTracksShareTimeWithoutReplacingTheirNeighbours() {
+        Project p = video();
+        Project.Clip c = p.current().copy();
+        c.uri = "content://overlay/2";
+        c.out = c.in + 1000;
+        p.cursor = 500;
+        assertEquals(0, p.addLayer(c));
+        assertEquals(0, p.layers.get(0).clip.volume);
+        assertEquals(100, p.layers.get(0).clip.speed);
+        assertEquals(1, p.addLayer(c));
+        assertEquals(-1, p.addLayer(c));
+        assertEquals(2, p.laneCount());
+        assertTrue(p.sources().contains(c.uri));
+        p.cursor = 1500;
+        assertEquals(2, p.addLayer(c));
+        assertEquals(0, p.layerAt(0, 1499));
+        assertEquals(2, p.layerAt(0, 1500));
+        p.moveLayer(p.layers.get(2), 200);
+        assertEquals(1500, p.layers.get(2).start);
+        assertEquals(4000, p.duration());
+    }
+
+    @Test public void movingAndSplittingOverlayPreservesSourceTimeAndHistory() {
+        Project p = video();
+        p.addLayer(p.current());
+        p.layers.get(0).opacity = 70;
+        p.cursor = 1000;
+        Project original = p.copy();
+        p.moveLayer(p.layers.get(0), 400);
+        assertEquals(1400, p.cursor);
+        assertEquals(1, p.splitLayer(0));
+        assertEquals(1400, p.layers.get(0).end());
+        assertEquals(2000, p.layers.get(1).clip.in);
+        assertEquals(70, p.layers.get(1).opacity);
+        assertEquals(5000, original.layers.get(0).clip.out);
+        assertEquals(0, original.layers.get(0).start);
+        assertEquals(4000, p.duration());
+        Gson gson = new Gson();
+        Project read = gson.fromJson(gson.toJson(p), Project.class);
+        assertEquals(1, read.layerAt(0, 1400));
+        assertEquals(70, read.layers.get(1).opacity);
+    }
+
+    @Test public void overlayFitsPortraitAndLandscapeCanvasesWithoutStretching() {
+        Project p = video();
+        p.addLayer(p.current());
+        Project.Layer l = p.layers.get(0);
+        l.x = 100;
+        l.y = 0;
+        l.size = 50;
+        int[] rect = new int[4];
+        l.bounds(1280, 720, rect);
+        assertArrayEquals(new int[]{1077, 0, 203, 360}, rect);
+        l.bounds(720, 1280, rect);
+        assertArrayEquals(new int[]{360, 0, 360, 640}, rect);
+    }
+
     @Test public void splitPreservesMotionAndCopiesOnlyVisibleTitles() {
         Project p = video();
         Project.Clip left = p.current();

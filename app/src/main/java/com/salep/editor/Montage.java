@@ -30,6 +30,14 @@ final class Montage {
     private Montage() {}
 
     static Composition build(Project project, int shortSide, int maxFps) {
+        return build(project, shortSide, maxFps, true);
+    }
+
+    static Composition basePreview(Project project, int shortSide) {
+        return build(project, shortSide, 30, false);
+    }
+
+    private static Composition build(Project project, int shortSide, int maxFps, boolean export) {
         int[] size = project.canvas(shortSide);
         List<EditedMediaItem> items = new ArrayList<>();
         boolean audio = false;
@@ -55,6 +63,8 @@ final class Montage {
             items.add(clip.build());
         }
         List<EditedMediaItemSequence> sequences = new ArrayList<>();
+        LayerComposition layout = export && !project.layers.isEmpty()
+                ? LayerComposition.append(project, size[0], size[1], maxFps, sequences) : null;
         sequences.add(audio ? EditedMediaItemSequence.withAudioAndVideoFrom(items)
                 : EditedMediaItemSequence.withVideoFrom(items));
         Project.Music music = project.music;
@@ -73,13 +83,15 @@ final class Montage {
         boolean passthrough = sequences.size() == 1 && items.size() == 1 && maxFps == 0
                 && items.get(0).effects.videoEffects.isEmpty() && project.clips.get(0).speed == 100
                 && project.clips.get(0).in == 0;
-        return new Composition.Builder(sequences)
+        Composition.Builder result = new Composition.Builder(sequences);
+        if (layout != null) result.setVideoCompositorSettings(layout);
+        return result
                 .setHdrMode(passthrough ? Composition.HDR_MODE_KEEP_HDR
                         : Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
                 .build();
     }
 
-    private static EditedMediaItem.Builder source(Project.Source s, long start, long end) {
+    static EditedMediaItem.Builder source(Project.Source s, long start, long end) {
         MediaItem.Builder item = new MediaItem.Builder().setUri(s.uri);
         if (start > 0 || end < s.duration) {
             MediaItem.ClippingConfiguration.Builder clip = new MediaItem.ClippingConfiguration.Builder()
@@ -90,7 +102,7 @@ final class Montage {
         return new EditedMediaItem.Builder(item.build()).setDurationUs(s.duration * 1000L);
     }
 
-    private static List<AudioProcessor> gain(int volume, int fadeIn, int fadeOut, long length) {
+    static List<AudioProcessor> gain(int volume, int fadeIn, int fadeOut, long length) {
         if (volume == 100 && fadeIn == 0 && fadeOut == 0) return Collections.emptyList();
         float level = volume / 100f;
         long in = Math.min(fadeIn, length / 2);

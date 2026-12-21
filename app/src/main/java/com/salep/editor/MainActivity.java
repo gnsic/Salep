@@ -31,7 +31,7 @@ import java.util.function.Consumer;
 import static com.salep.editor.Ui.*;
 
 public final class MainActivity extends Activity {
-    static final int NEW = 1, ADD = 2, MUSIC = 3, SAVE = 4;
+    static final int NEW = 1, ADD = 2, MUSIC = 3, SAVE = 4, LAYER = 5;
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
     private FrameLayout root;
     private LibraryScreen library;
@@ -228,7 +228,7 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .setType(action == MUSIC ? "audio/*" : "video/*")
                 .addCategory(Intent.CATEGORY_OPENABLE)
-                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, action != MUSIC)
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, action == NEW || action == ADD)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try { startActivityForResult(intent, action); }
         catch (android.content.ActivityNotFoundException e) { toast("Dosya seçici bulunamadı."); }
@@ -258,7 +258,8 @@ public final class MainActivity extends Activity {
             }
         } else if (data.getData() != null) uris.add(data.getData());
         if (uris.isEmpty()) return;
-        Ui.Sheet sheet = ui.new Sheet(action == MUSIC ? "Müzik açılıyor" : "Klipler açılıyor");
+        Ui.Sheet sheet = ui.new Sheet(action == MUSIC ? "Müzik açılıyor" :
+                action == LAYER ? "Katman açılıyor" : "Klipler açılıyor");
         sheet.setCancelable(false);
         ui.add(sheet.content, new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal), MATCH, 8)
                 .setIndeterminate(true);
@@ -292,6 +293,8 @@ public final class MainActivity extends Activity {
                     p.name = name.substring(0, Math.min(name.length(), 48));
                     drafts.save(p);
                     open(p, false);
+                } else if (action == LAYER && editor != null) {
+                    editor.addLayer((Project.Clip) sources.get(0));
                 } else if (editor != null) {
                     editor.append(sources);
                 }

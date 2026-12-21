@@ -22,6 +22,10 @@ final class Timeline extends View {
         void onScrub(long ms);
         void onScrubEnd();
         void onZoom(float scale);
+        void selectLayer(int index);
+        void beginLayerGesture();
+        void shiftLayer(long start);
+        void endLayerGesture(boolean cancel);
     }
 
     private static final long[] STEPS = {100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000,
@@ -43,6 +47,10 @@ final class Timeline extends View {
     private boolean scaled, pan;
     private long initialTime;
     private int selected;
+    private int layerIndex = -1, lanes;
+    private int touchedLayer = -1;
+    private long layerStart;
+    private boolean moving;
     private long cachedStep;
     private long firstTick;
     private String[] tickLabels;
@@ -68,10 +76,16 @@ final class Timeline extends View {
 
     void setProject(Project p) {
         project = p;
+        lanes = p.laneCount();
         duration = p.duration();
         if (zoom > maxZoom()) zoom = maxZoom();
         listener.onZoom(zoom);
         cursor(p.cursor);
+    }
+
+    void selectLayer(int index) {
+        layerIndex = index;
+        invalidate();
     }
 
     int cursor(long ms) {
@@ -109,6 +123,13 @@ final class Timeline extends View {
         if (project == null || duration <= 0) return;
         float top = 29 * d, bottom = getHeight() - 7 * d;
         drawRuler(canvas);
+        if (lanes > 0) {
+            float rowHeight = rowHeight();
+            for (int lane = lanes - 1; lane >= 0; lane--) {
+                drawRow(canvas, lane, top, top + rowHeight - 4 * d);
+                top += rowHeight;
+            }
+        }
         long start = 0;
         for (int index = 0; index < project.clips.size(); index++) {
             Project.Clip c = project.clips.get(index);
@@ -166,18 +187,75 @@ final class Timeline extends View {
         }
     }
 
-    private void drawClip(Canvas canvas, Project.Clip clip, float left, float right,
-                          float top, float bottom, int index) {
-        boolean active = index == selected;
-        float w = Math.max(d, right - left - 2 * d);
-        float radius = Math.min(6 * d, w / 4);
-        box.set(left + d, top, left + d + w, bottom);
-        paint.setColor(CONTROL);
-        canvas.drawRoundRect(box, radius, radius, paint);
-        canvas.save();
-        path.rewind();
-        path.addRoundRect(box, radius, radius, Path.Direction.CW);
-        canvas.clipPath(path);
+    private float rowHeight() { return (getHeight() - 36 * d) / (lanes + 1.3f); }
+
+    private void drawRow(Canvas canvas, int lane, float top, float bottom) {
+        paint.setColor(PANEL);
+        canvas.drawRoundRect(8*d, top, getWidth() - 8*d, bottom, 5*d, 5*d, paint);
+        for (int i = 0; i < project.layers.size(); i++) {
+            Project.Layer l = project.layers.get(i);
+            if (l.lane != lane || l.start >= duration) continue;
+            long end = Math.min(duration, l.end());
+            float a = x(l.start), b = x(end);
+            if (a > getWidth() || b < 0) continue;
+            float width = Math.max(2*d, b - a - 2*d);
+            float r = Math.min(width / 4, 5*d);
+            boolean active = i == layerIndex;
+            int color = lane == 1 ? 0xffd7b4ff : 0xff92ceff;
+            box.set(a + d, top, a + d + width, bottom);
+            path.rewind();
+            path.addRoundRect(box, r, r, Path.Direction.CW);
+            canvas.save();
+            canvas.clipPath(path);
+            paint.setColor(CONTROL);
+            canvas.drawRect(box, paint);
+            if (!l.hidden) frames(canvas, l.clip, end - l.start, a, width, top, bottom);
+            canvas.drawColor(l.hidden ? 0x99101113 : 0x33000000);
+            paint.setColor(active ? ACCENT : color);
+            canvas.drawRect(a, bottom - 2*d, b, bottom, paint);
+            if (width > 25*d) {
+                String badge = l.hidden ? "Gizli" : lane == 1 ? "V3" : "V2";
+                paint.setTextSize(10*d);
+                float left = Math.max(0, a) + 5*d;
+                float center = (top + bottom) / 2;
+                paint.setColor(0xda101113);
+                canvas.drawRoundRect(left, center - 8*d, left + paint.measureText(badge) + 8*d,
+                        center + 8*d, 4*d, 4*d, paint);
+                paint.setColor(l.hidden ? MUTED : active ? ACCENT : color);
+                canvas.drawText(badge, left + 4*d, center + 3*d, paint);
+            }
+            canvas.restore();
+            if (active) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(2*d);
+                paint.setColor(ACCENT);
+                canvas.drawPath(path, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
+        }
+    }
+
+    private int hitLayer(float x, float y) {
+        if (lanes == 0 || y < 26*d) return -1;
+        int lane = lanes - 1 - (int) ((y - 29*d) / rowHeight());
+        if (lane < 0) return -1;
+        int index = project.layerAt(lane, at(x));
+        if (index >= 0) return index;
+        float near = 9*d;
+        for (int i = 0; i < project.layers.size(); i++) {
+            Project.Layer l = project.layers.get(i);
+            if (l.lane != lane || l.start >= duration) continue;
+            float dist = Math.min(Math.abs(x - x(l.start)), Math.abs(x - x(l.end())));
+            if (dist < near) {
+                index = i;
+                near = dist;
+            }
+        }
+        return index;
+    }
+
+    private void frames(Canvas canvas, Project.Clip clip, long length, float left,
+                        float w, float top, float bottom) {
         int count = Math.max(1, Math.round(w / (50 * d)));
         float tile = w / count;
         int first = Math.max(0, (int) (-left / tile));
@@ -185,8 +263,8 @@ final class Timeline extends View {
         for (int i = first; i < count; i++) {
             float a = left + d + i * tile;
             if (a > getWidth()) break;
-            long sample = clip.in + (clip.out - clip.in) * i / count;
-            long interval = Math.max(50, (clip.out - clip.in) / count / 4);
+            long sample = clip.in + length * i / count;
+            long interval = Math.max(50, length / count / 4);
             sample = Math.max(clip.in, sample / interval * interval);
             Bitmap frame = thumbnails.get(clip.uri, sample, 180, redraw);
             if (frame == null) frame = fallback;
@@ -200,6 +278,21 @@ final class Timeline extends View {
             box.set(a, top, a + tile + 1, bottom);
             canvas.drawBitmap(frame, source, box, paint);
         }
+    }
+
+    private void drawClip(Canvas canvas, Project.Clip clip, float left, float right,
+                          float top, float bottom, int index) {
+        boolean active = layerIndex < 0 && index == selected;
+        float w = Math.max(d, right - left - 2 * d);
+        float radius = Math.min(6 * d, w / 4);
+        box.set(left + d, top, left + d + w, bottom);
+        paint.setColor(CONTROL);
+        canvas.drawRoundRect(box, radius, radius, paint);
+        canvas.save();
+        path.rewind();
+        path.addRoundRect(box, radius, radius, Path.Direction.CW);
+        canvas.clipPath(path);
+        frames(canvas, clip, clip.out - clip.in, left, w, top, bottom);
         if (!active) canvas.drawColor(0x41000000);
         drawDip(canvas, project.fade(index), left, top, bottom, 1);
         drawDip(canvas, project.fade(index + 1), right, top, bottom, -1);
@@ -256,25 +349,42 @@ final class Timeline extends View {
                 pan = zoom > 1 && e.getY() > 26*d && Math.abs(x(cursor) - initialX) > 20*d;
                 scaled = false;
                 listener.onScrubStart();
+                moving = false;
+                touchedLayer = hitLayer(initialX, e.getY());
+                if (touchedLayer >= 0) {
+                    Project.Layer l = project.layers.get(touchedLayer);
+                    layerStart = l.start;
+                    listener.selectLayer(touchedLayer);
+                    listener.onScrub(Project.clamp(at(initialX), l.start, Math.min(duration, l.end()) - 1));
+                } else if (e.getY() >= 26*d) listener.selectLayer(-1);
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (scaled || e.getPointerCount() != 1) break;
-                if (pan) {
+                if (touchedLayer >= 0) {
+                    if (!moving && Math.abs(e.getX() - initialX) < 6*d) break;
+                    if (!moving) listener.beginLayerGesture();
+                    moving = true;
+                    listener.shiftLayer(layerStart + Math.round((e.getX() - initialX) / scale()));
+                } else if (pan) {
                     offset = bound(initialOffset + (initialX - e.getX()) / scale());
                     listener.onScrub(Project.clamp(Math.round(initialTime + offset - initialOffset), 0, duration));
                 } else listener.onScrub(at(e.getX()));
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
                 scaled = true;
+                if (moving) listener.endLayerGesture(true);
+                moving = false;
                 break;
             case MotionEvent.ACTION_UP:
-                if (!scaled && (!pan || Math.abs(initialX - e.getX()) < 5*d)) {
+                if (moving) listener.endLayerGesture(false);
+                if (!scaled && touchedLayer < 0 && (!pan || Math.abs(initialX - e.getX()) < 5*d)) {
                     listener.onScrub(at(e.getX()));
                     performClick();
                 }
                 listener.onScrubEnd();
                 break;
             case MotionEvent.ACTION_CANCEL:
+                if (moving) listener.endLayerGesture(true);
                 listener.onScrubEnd();
                 break;
         }

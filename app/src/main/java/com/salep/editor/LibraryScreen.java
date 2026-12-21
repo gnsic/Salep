@@ -137,6 +137,10 @@ final class LibraryScreen extends Ui {
             }
             p.clips.add(clip);
         }
+        p.addLayer(p.clips.get(1));
+        Project.Layer inset = p.layers.get(0);
+        inset.clip.out = inset.clip.in + 2650;
+        inset.size = 35;
         return p;
     }
 
@@ -172,6 +176,8 @@ final class LibraryScreen extends Ui {
     private void help() {
         Sheet s = new Sheet("Salep");
         add(s.content, body("Yeni proje ile bir veya daha fazla video seç. Zaman çizelgesinde düzenlemek istediğin klibe dokun. İki parmakla yakınlaştırabilir, oklarla kare kare ilerleyebilirsin."), MATCH, WRAP);
+        space(s.content, 14);
+        add(s.content, body("Katman ile oynatma çizgisine ikinci bir video ekle. Zamanını değiştirmek için şeridini sürükle. Görüntüyü taşı veya iki parmakla boyutlandır. Katmanlar sessiz başlar ve ana video bittiğinde kesilir."), MATCH, WRAP);
         space(s.content, 14);
         add(s.content, body("Kırp bölümünde tutamaçları sürükle. Metin altında Süre ile görünme aralığını, Konum ile yazının yerini ayarla. Kadraj içinde Hareket ile klibin başı ve sonu için farklı kadrajlar seç."), MATCH, WRAP);
         space(s.content, 18);

@@ -23,7 +23,10 @@ final class Editor extends Ui implements Timeline.Listener {
     private final TextView title, metadata, current, total, music, zoom;
     private final Timeline timeline;
     private final ImageView undo, redo, play, expand;
-    private final LinearLayout volumeTool;
+    private final LinearLayout volumeTool, grid;
+    private final LayerTools layerTools;
+    private Project gestureBefore;
+    int selectedLayer = -1;
     private int lastSelected = -1;
     private ToolPanel panel;
     private boolean fullscreen;
@@ -97,15 +100,22 @@ final class Editor extends Ui implements Timeline.Listener {
 
         soundtrack = add(tools, row(), MATCH, 50);
         pad(soundtrack, 13, 0);
-        music = weight(soundtrack, button("Müzik ekle", PANEL, MUTED, () -> {
+        music = weight(soundtrack, button("Müzik", PANEL, MUTED, () -> {
+            selectLayer(-1);
             if (this.project.music == null) host.pick(MainActivity.MUSIC);
             else tool(ToolPanel.MUSIC);
         }), 40);
         music.setGravity(Gravity.CENTER_VERTICAL);
         music.setTextSize(13);
-        pad(music, 12, 0);
+        pad(music, 9, 0);
+        space(soundtrack, 6);
+        TextView layer = button("Katman", PANEL, TEXT, this::layerMenu);
+        layer.setTextSize(13);
+        decorate(layer, R.drawable.ic_layers, ACCENT, 18);
+        pad(layer, 9, 0);
+        add(soundtrack, layer, WRAP, 40);
         space(soundtrack, 7);
-        ImageView copy = icon(R.drawable.ic_copy, "Kopyala", TEXT, () -> edit(Project::duplicate));
+        ImageView copy = icon(R.drawable.ic_copy, "Kopyala", TEXT, this::copyCurrent);
         copy.setBackground(ripple(PANEL, 10));
         pad(copy, 10, 10);
         add(soundtrack, copy, 46, 40);
@@ -114,9 +124,9 @@ final class Editor extends Ui implements Timeline.Listener {
         zoom.setTooltipText("Zaman çizelgesini yakınlaştır");
         zoom.setTextSize(12);
         decorate(zoom, R.drawable.ic_zoom, MUTED, 17);
-        pad(zoom, 12, 0);
+        pad(zoom, 9, 0);
         line(tools);
-        LinearLayout grid = weight(tools, column(), MATCH);
+        grid = weight(tools, column(), MATCH);
         grid.setMinimumHeight(dp(108));
         grid.setBackgroundColor(PANEL);
         pad(grid, 6, 4);
@@ -132,8 +142,9 @@ final class Editor extends Ui implements Timeline.Listener {
         weight(second, tool(R.drawable.ic_transition, "Geçiş", () -> tool(ToolPanel.TRANSITION)), MATCH);
         weight(second, tool(R.drawable.ic_reorder, "Sırala", () -> tool(ToolPanel.ORDER)), MATCH);
         weight(second, tool(R.drawable.ic_trash, "Sil", this::remove), MATCH);
+        layerTools = new LayerTools(this);
+        weight(tools, layerTools.view, MATCH);
         update();
-        layout();
     }
 
     void layout() {
@@ -148,11 +159,23 @@ final class Editor extends Ui implements Timeline.Listener {
         boolean compact = landscape || height < 680;
         header.getLayoutParams().height = dp(compact ? 50 : 58);
         transport.getLayoutParams().height = dp(compact ? 50 : 60);
-        int tray = compact ? 281 : 315;
+        int lanes = project.laneCount();
+        int tray = (compact ? 281 : 315) + (lanes > 1 ? 28 : 0);
         boolean shortTray = landscape && height < 364;
-        track.getLayoutParams().height = dp(shortTray ? 76 : 104);
-        soundtrack.getLayoutParams().height = dp(shortTray ? 46 : 57);
-        soundtrack.setPadding(dp(13), 0, dp(13), dp(shortTray ? 0 : 7));
+        // Give short landscape screens the full height for the timeline and contextual tools.
+        LinearLayout toolbarHost = shortTray ? viewer : view;
+        if (header.getParent() != toolbarHost) {
+            ((LinearLayout) header.getParent()).removeView(header);
+            toolbarHost.addView(header, 0);
+        }
+        int trackHeight = shortTray ? 76 : 104;
+        if (lanes > 0) {
+            trackHeight = shortTray ? 70 + 23 * lanes : compact ? 86 + 32 * lanes : 96 + 35 * lanes;
+        }
+        track.getLayoutParams().height = dp(trackHeight);
+        boolean tight = shortTray || (compact && lanes > 0);
+        soundtrack.getLayoutParams().height = dp(tight ? 46 : 57);
+        soundtrack.setPadding(dp(11), 0, dp(11), dp(tight ? 0 : 7));
         if (landscape) {
             viewer.setLayoutParams(new LinearLayout.LayoutParams(0, MATCH, 1f));
             lower.setLayoutParams(new LinearLayout.LayoutParams(dp(Math.min(380,
@@ -176,6 +199,7 @@ final class Editor extends Ui implements Timeline.Listener {
     boolean back() {
         if (fullscreen) expand();
         else if (panel != null) finishTool(false);
+        else if (selectedLayer >= 0) selectLayer(-1);
         else return false;
         return true;
     }
@@ -197,6 +221,7 @@ final class Editor extends Ui implements Timeline.Listener {
     void pause() { preview.pause(); }
 
     void stop() {
+        if (gestureBefore != null) endLayerGesture(false);
         preview.stop();
         persist();
     }
@@ -222,6 +247,7 @@ final class Editor extends Ui implements Timeline.Listener {
                         !clip.hasAudio || clip.volume == 0 ? R.drawable.ic_mute : R.drawable.ic_volume);
             }
         } else panel.position();
+        preview.syncLayers();
     }
 
     void seek(long ms) {
@@ -249,17 +275,22 @@ final class Editor extends Ui implements Timeline.Listener {
         enabled(undo, history.canUndo());
         enabled(redo, history.canRedo());
         boolean hasMusic = project.music != null;
-        music.setText(hasMusic ? project.music.name : "Müzik ekle");
+        music.setText(hasMusic ? project.music.name : "Müzik");
+        music.setContentDescription(hasMusic ? "Müziği düzenle" : "Müzik ekle");
         music.setTextColor(hasMusic ? ACCENT : MUTED);
         decorate(music, R.drawable.ic_music, hasMusic ? ACCENT : MUTED, 18);
         timeline.setProject(project);
+        if (selectedLayer >= project.layers.size()) selectedLayer = -1;
+        renderSelection();
         lastSelected = -1;
         total.setText(exact(project.duration()));
         position(project.cursor);
+        layout();
     }
 
     private void change(Project result) {
         pause();
+        selectedLayer = -1;
         history.commit(project);
         project = result;
         example = false;
@@ -276,6 +307,7 @@ final class Editor extends Ui implements Timeline.Listener {
 
     private void restore(boolean undo) {
         pause();
+        selectedLayer = -1;
         String name = project.name;
         project = undo ? history.undo(project) : history.redo(project);
         project.name = name;
@@ -318,8 +350,20 @@ final class Editor extends Ui implements Timeline.Listener {
         }
     }
 
-    private void tool(int type) {
+    void tool(int type) {
         pause();
+        if (type >= ToolPanel.LAYER_LAYOUT) {
+            if (selectedLayer < 0) return;
+            Project.Layer l = project.layers.get(selectedLayer);
+            if (l.start >= project.duration() && type != ToolPanel.LAYER_TIME) {
+                host.toast("Katman video dışında. Zaman ile başlangıcını öne al.");
+                return;
+            }
+            if (l.hidden && type == ToolPanel.LAYER_LAYOUT) {
+                host.toast("Yerleşimi düzenlemek için göz simgesine dokunarak katmanı göster.");
+                return;
+            }
+        }
         if (type == ToolPanel.ORDER && project.clips.size() < 2) {
             host.toast("Sıralamak için + ile klip ekle veya bir klibi böl.");
             return;
@@ -366,7 +410,93 @@ final class Editor extends Ui implements Timeline.Listener {
             persist();
         }
         update();
-        if (preview.closeTitles() || (!accept && old.changed)) preview.change(false);
+        if (old.layer != null) preview.seek(project.cursor);
+        else if (preview.closeTitles() || (!accept && old.changed)) preview.change(false);
         else if (!old.changed) preview.seek(project.cursor);
+    }
+
+    private void layerMenu() {
+        pause();
+        layerTools.menu();
+    }
+
+    private void copyCurrent() {
+        if (selectedLayer < 0) edit(Project::duplicate);
+        else layerTools.copy();
+    }
+
+    void addLayer(Project.Clip source) {
+        Project p = project.copy();
+        int index = p.addLayer(source);
+        if (index < 0) {
+            host.toast("Bu konumda yer yok. Oynatma çizgisini boş bir aralığa taşı.");
+            return;
+        }
+        applyLayers(p, index);
+    }
+
+    void applyLayers(Project result, int selected) {
+        pause();
+        history.commit(project);
+        project = result;
+        selectedLayer = selected;
+        example = false;
+        update();
+        persist();
+        preview.seek(project.cursor);
+    }
+
+    boolean canPlaceLayer() { return panel == null || panel.canPlaceLayer(); }
+    boolean canTouchLayer(int index) {
+        return panel == null || (panel.canPlaceLayer() && selectedLayer == index);
+    }
+
+    @Override public void selectLayer(int index) {
+        if (panel != null || selectedLayer == index) return;
+        selectedLayer = index;
+        renderSelection();
+        preview.syncLayers();
+    }
+
+    private void renderSelection() {
+        timeline.selectLayer(selectedLayer);
+        grid.setVisibility(selectedLayer >= 0 ? View.GONE : View.VISIBLE);
+        layerTools.show(selectedLayer);
+    }
+
+    @Override public void beginLayerGesture() {
+        if (panel == null) gestureBefore = project.copy();
+    }
+
+    @Override public void shiftLayer(long start) {
+        if (selectedLayer < 0) return;
+        Project.Layer layer = project.layers.get(selectedLayer);
+        project.moveLayer(layer, start);
+        layerTools.times(layer);
+        seek(project.cursor);
+    }
+
+    void layerMoved() {
+        if (panel != null) panel.placementChanged();
+        preview.syncLayers();
+    }
+
+    @Override public void endLayerGesture(boolean cancel) {
+        if (gestureBefore == null) return;
+        Project before = gestureBefore;
+        gestureBefore = null;
+        if (cancel) {
+            project = before;
+            update();
+            preview.seek(project.cursor);
+            return;
+        }
+        Project.Layer a = before.layers.get(selectedLayer), b = project.layers.get(selectedLayer);
+        if (a.start == b.start && a.x == b.x && a.y == b.y && a.size == b.size) return;
+        history.commit(before);
+        example = false;
+        enabled(undo, true);
+        enabled(redo, false);
+        persist();
     }
 }
