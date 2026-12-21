@@ -30,6 +30,7 @@ final class LayerPreview extends FrameLayout {
     private final SparseArray<Slot> videos = new SparseArray<>(), sounds = new SparseArray<>();
     private final SparseArray<Graphic> photos = new SparseArray<>(), texts = new SparseArray<>();
     private final Runnable ready = this::invalidate;
+    private final Runnable warmSounds = this::prepareAudio;
     private long validFrom, validTo;
     private Project playingProject;
     private final Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -50,11 +51,17 @@ final class LayerPreview extends FrameLayout {
         border.setColor(Ui.ACCENT);
     }
 
-    void sync(boolean playing) { sync(playing, false); }
+    // Prepare the sounds under the playhead after a short idle period or immediately on Play.
+    void prepareAudio() {
+        removeCallbacks(warmSounds);
+        if (active[Project.SOUND].size() == 0) return;
+        Project p = editor.display();
+        long duration = p.duration();
+        syncPlayers(sounds, true);
+        updatePlayers(sounds, p, Math.min(p.cursor, duration - 1), duration, false);
+    }
 
-    void prepareAudio() { sync(false, true); }
-
-    private void sync(boolean playing, boolean prepareAudio) {
+    void sync(boolean playing) {
         Project p = editor.display();
         long duration = p.duration();
         long at = Math.min(p.cursor, duration - 1);
@@ -72,11 +79,6 @@ final class LayerPreview extends FrameLayout {
             Project.Layer l = p.layers.get(i);
             if (l.hidden || l.start >= duration || at >= l.end()
                     || (l.kind == Project.SOUND && l.clip.volume == 0)) continue;
-            // Scrubbing needs pictures only. Reuse prepared sounds but don't open new decoders.
-            if (l.kind == Project.SOUND && !playing && !prepareAudio) {
-                Slot slot = sounds.get(l.lane);
-                if (slot == null || !l.clip.uri.equals(slot.uri)) continue;
-            }
             if (at < l.start) {
                 if (!playing) continue;
                 long warm = l.start - (l.kind == Project.TEXT ? 0 : 300);
@@ -93,10 +95,12 @@ final class LayerPreview extends FrameLayout {
         }
         syncGraphics(photos, active[Project.PHOTO], p);
         syncGraphics(texts, active[Project.TEXT], p);
-        syncPlayers(videos, active[Project.VIDEO], false);
-        syncPlayers(sounds, active[Project.SOUND], true);
+        syncPlayers(videos, true);
+        syncPlayers(sounds, playing);
         updatePlayers(videos, p, at, duration, playing);
-        updatePlayers(sounds, p, at, duration, playing);
+        removeCallbacks(warmSounds);
+        if (playing) updatePlayers(sounds, p, at, duration, true);
+        else if (active[Project.SOUND].size() > 0) postDelayed(warmSounds, 250);
         invalidate();
     }
 
@@ -115,12 +119,15 @@ final class LayerPreview extends FrameLayout {
         }
     }
 
-    private void syncPlayers(SparseArray<Slot> slots, SparseIntArray rows, boolean sound) {
+    private void syncPlayers(SparseArray<Slot> slots, boolean prepare) {
+        boolean sound = slots == sounds;
+        SparseIntArray rows = active[sound ? Project.SOUND : Project.VIDEO];
         for (int i = slots.size() - 1; i >= 0; i--) {
             if (rows.indexOfKey(slots.keyAt(i)) >= 0) continue;
             slots.valueAt(i).release();
             slots.removeAt(i);
         }
+        if (!prepare) return;
         for (int i = 0; i < rows.size(); i++) {
             int lane = rows.keyAt(i);
             if (slots.get(lane) != null) continue;
@@ -155,6 +162,7 @@ final class LayerPreview extends FrameLayout {
     }
 
     void release() {
+        removeCallbacks(warmSounds);
         for (int i = 0; i < videos.size(); i++) videos.valueAt(i).release();
         for (int i = 0; i < sounds.size(); i++) sounds.valueAt(i).release();
         videos.clear();
@@ -369,10 +377,9 @@ final class LayerPreview extends FrameLayout {
                 long now = SystemClock.elapsedRealtime();
                 boolean drift = playing && error > 120 && now - lastResync > 450
                         && player.getPlaybackState() == Player.STATE_READY;
-                // A paused sound needs no frame while scrubbing. Seek it once on playback.
                 boolean start = playing && shown && !player.getPlayWhenReady();
-                if ((video != null || playing) && (((switched || start) && error > 25)
-                        || (!playing && target != lastTarget) || drift || Math.abs(target - lastTarget) > 450)) {
+                if (((switched || start) && error > 25) || (!playing && target != lastTarget)
+                        || drift || Math.abs(target - lastTarget) > 450) {
                     player.seekTo(target);
                     lastResync = now;
                 }
