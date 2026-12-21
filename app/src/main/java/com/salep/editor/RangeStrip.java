@@ -53,7 +53,17 @@ final class RangeStrip extends View {
         canvas.drawRect(a, top, b, bottom, paint);
         int count = Math.max(1, Math.round(width() / (46 * d)));
         float span = width() / count;
-        for (int i = 0; i < count; i++) {
+        if (clip.width == 0) {
+            paint.setColor(0xff235145);
+            canvas.drawRect(a, top, b, bottom, paint);
+            paint.setColor(0xffa0e6c8);
+            for (int tick = 1; tick < 32; tick++) {
+                float x = a + width() * tick / 32;
+                float r = (tick % 4 == 0 ? 10 : 4) * d;
+                canvas.drawRect(x - d / 2, h / 2 - r, x + d / 2, h / 2 + r, paint);
+            }
+        }
+        for (int i = 0; clip.width > 0 && i < count; i++) {
             long t = low + (high - low) * i / count;
             Bitmap frame = editor.host.thumbnails.get(clip.uri, t, 180, redraw);
             if (frame == null) continue;

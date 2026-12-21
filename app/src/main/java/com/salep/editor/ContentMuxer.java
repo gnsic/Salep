@@ -4,6 +4,7 @@ import android.content.ContentResolver;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.MimeTypes;
@@ -24,8 +25,12 @@ import java.nio.ByteBuffer;
 final class ContentMuxer implements Muxer {
     static final class Factory implements Muxer.Factory {
         private final ContentResolver resolver;
+        private final long soundEndUs;
 
-        Factory(ContentResolver resolver) { this.resolver = resolver; }
+        Factory(ContentResolver resolver, long soundEndUs) {
+            this.resolver = resolver;
+            this.soundEndUs = soundEndUs;
+        }
 
         @Override public Muxer create(String uri) throws MuxerException {
             try {
@@ -37,7 +42,7 @@ final class ContentMuxer implements Muxer {
                     fd.close();
                     throw new IOException("Hedef dosya boş değil");
                 }
-                return new ContentMuxer(fd);
+                return new ContentMuxer(fd, soundEndUs);
             } catch (IOException | SecurityException e) {
                 throw new MuxerException("Dosya oluşturulamadı", e);
             }
@@ -49,8 +54,11 @@ final class ContentMuxer implements Muxer {
     }
 
     private final Mp4Muxer mp4;
+    private final long soundEndUs;
+    private int mixedAudio = C.INDEX_UNSET;
 
-    private ContentMuxer(ParcelFileDescriptor fd) {
+    private ContentMuxer(ParcelFileDescriptor fd, long soundEndUs) {
+        this.soundEndUs = soundEndUs;
         // Local gallery files are seekable. Avoid reserving 400 KB at the front of
         // every file, which can exceed the size of the clip itself after a short cut.
         mp4 = new Mp4Muxer.Builder(SeekableMuxerOutput.of(
@@ -62,11 +70,14 @@ final class ContentMuxer implements Muxer {
         int id = mp4.addTrack(format);
         if (MimeTypes.isVideo(format.sampleMimeType)) {
             mp4.addMetadataEntry(new Mp4OrientationData(format.rotationDegrees));
+        } else if (soundEndUs != C.TIME_UNSET && MimeTypes.isAudio(format.sampleMimeType)) {
+            mixedAudio = id;
         }
         return id;
     }
 
     @Override public void writeSampleData(int id, ByteBuffer bytes, BufferInfo info) throws MuxerException {
+        if (id == mixedAudio && info.presentationTimeUs >= soundEndUs) return;
         mp4.writeSampleData(id, bytes, info);
     }
 
@@ -74,5 +85,15 @@ final class ContentMuxer implements Muxer {
         // Do not copy private source metadata such as GPS coordinates to the exported file.
     }
 
-    @Override public void close() throws MuxerException { mp4.close(); }
+    @Override public void close() throws MuxerException {
+        try {
+            if (mixedAudio != C.INDEX_UNSET) {
+                // The final AAC packet can straddle the cut. Keep just its audible portion.
+                mp4.writeSampleData(mixedAudio, ByteBuffer.allocateDirect(0),
+                        new BufferInfo(soundEndUs, 0, C.BUFFER_FLAG_END_OF_STREAM));
+            }
+        } finally {
+            mp4.close();
+        }
+    }
 }

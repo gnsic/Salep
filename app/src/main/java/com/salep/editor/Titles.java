@@ -73,6 +73,17 @@ final class Titles extends BitmapOverlay {
                 .build();
     }
 
+    /** The same tight text texture is used on the preview canvas and in the MP4. */
+    static Bitmap render(Project.Layer layer, int width, int height) {
+        Line line = new Line(layer.title(), width, height);
+        Bitmap bitmap = Bitmap.createBitmap(Math.max(1, line.area.width()), Math.max(1, line.area.height()),
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.translate(-line.area.left, -line.area.top);
+        line.draw(canvas);
+        return bitmap;
+    }
+
     /** During text editing move the already measured labels without restarting the decoder. */
     static final class Live extends View {
         final int index;

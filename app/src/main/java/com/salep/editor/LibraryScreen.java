@@ -112,7 +112,8 @@ final class LibraryScreen extends Ui {
         p.name = "Yörünge";
         String[] titles = {"Kuzey ışıkları", "Şehir ışıkları", "Güney ışıkları"};
         String rawName = context.getResources().getResourceEntryName(R.raw.orbit);
-        String uri = "android.resource://" + context.getPackageName() + "/raw/" + rawName;
+        String res = "android.resource://" + context.getPackageName();
+        String uri = res + "/raw/" + rawName;
         for (int i = 0; i < 3; i++) {
             Project.Clip clip = new Project.Clip();
             clip.name = titles[i];
@@ -124,23 +125,37 @@ final class LibraryScreen extends Ui {
             clip.width = 768;
             clip.height = 432;
             if (i > 0) clip.entry = 500;
-            if (i == 0) {
-                clip.endZoom = 110;
-                Project.Title caption = new Project.Title();
-                caption.value = clip.name;
-                caption.from = 300;
-                caption.to = 2500;
-                caption.y = 87;
-                caption.size = 7;
-                caption.box = false;
-                clip.titles.add(caption);
-            }
+            if (i == 0) clip.endZoom = 110;
             p.clips.add(clip);
         }
         p.addLayer(p.clips.get(1));
         Project.Layer inset = p.layers.get(0);
         inset.clip.out = inset.clip.in + 2650;
         inset.size = 35;
+        p.addText(titles[0]);
+        Project.Layer title = p.layers.get(1);
+        title.y = 87;
+        title.box = false;
+        p.resizeStill(title, 2500);
+
+        Project.Clip photo = new Project.Clip();
+        photo.uri = res + "/drawable/orbit_cover";
+        photo.name = "Kutup ışıkları";
+        photo.width = 768;
+        photo.height = 432;
+        photo.duration = photo.out = 3300;
+        p.cursor = 3200;
+        p.addLayer(photo, Project.PHOTO);
+
+        Project.Clip sound = new Project.Clip();
+        sound.name = "Yörünge";
+        sound.uri = res + "/raw/" + context.getResources().getResourceEntryName(R.raw.yorunge);
+        sound.hasAudio = true;
+        sound.volume = 70;
+        sound.duration = sound.out = 8000;
+        p.cursor = 500;
+        p.addLayer(sound, Project.SOUND);
+        p.cursor = 0;
         return p;
     }
 
@@ -177,9 +192,9 @@ final class LibraryScreen extends Ui {
         Sheet s = new Sheet("Salep");
         add(s.content, body("Yeni proje ile bir veya daha fazla video seç. Zaman çizelgesinde düzenlemek istediğin klibe dokun. İki parmakla yakınlaştırabilir, oklarla kare kare ilerleyebilirsin."), MATCH, WRAP);
         space(s.content, 14);
-        add(s.content, body("Katman ile oynatma çizgisine ikinci bir video ekle. Zamanını değiştirmek için şeridini sürükle. Görüntüyü taşı veya iki parmakla boyutlandır. Katmanlar sessiz başlar ve ana video bittiğinde kesilir."), MATCH, WRAP);
+        add(s.content, body("Katman ile video, görsel, metin veya ses ekle. Şeridi sürükleyerek başlangıcını, Süre veya Kırp ile uzunluğunu ayarla. Satırlar sığmazsa çizelgeyi yukarı veya aşağı kaydır. Katmanlar ana video bittiğinde kesilir."), MATCH, WRAP);
         space(s.content, 14);
-        add(s.content, body("Kırp bölümünde tutamaçları sürükle. Metin altında Süre ile görünme aralığını, Konum ile yazının yerini ayarla. Kadraj içinde Hareket ile klibin başı ve sonu için farklı kadrajlar seç."), MATCH, WRAP);
+        add(s.content, body("Görseli veya yazıyı önizlemede sürükle, iki parmakla boyutlandır. Ses satırında düzeyi ve sesin açılıp kısılma süresini seç. Kadraj içinde Hareket ile klibin başı ve sonu için farklı kadrajlar seç."), MATCH, WRAP);
         space(s.content, 18);
         add(s.content, label("Taslaklar", 17, TEXT, true), MATCH, 36);
         add(s.content, body("Değişiklikler bu cihazda kaydedilir. Düzenlemeye devam etmek için kaynak dosyaları taşıma veya silme. Uygulamayı kaldırmak taslakları da siler."), MATCH, WRAP);

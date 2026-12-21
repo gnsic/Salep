@@ -14,18 +14,40 @@ import static android.media.MediaMetadataRetriever.*;
 final class SourceReader {
     private SourceReader() {}
 
-    static Project.Source read(Context context, Uri uri, boolean music) throws IOException {
+    static Project.Source read(Context context, Uri uri, int action) throws IOException {
+        boolean music = action == MainActivity.MUSIC;
+        boolean sound = action == MainActivity.SOUND;
+        boolean picture = action == MainActivity.PHOTO;
         Project.Source source = music ? new Project.Music() : new Project.Clip();
         source.uri = uri.toString();
-        source.name = name(context, uri, music ? "Müzik" : "Video");
+        source.name = name(context, uri, music ? "Müzik" : sound ? "Ses" : picture ? "Görsel" : "Video");
+        if (picture) {
+            Photos.inspect(context, (Project.Clip) source);
+        } else readMedia(context, uri, source, music, sound);
+
+        if ("content".equals(uri.getScheme())) {
+            context.getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        return source;
+    }
+
+    private static void readMedia(Context context, Uri uri, Project.Source source,
+                                  boolean music, boolean sound) throws IOException {
 
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
             r.setDataSource(context, uri);
             source.duration = Long.parseLong(r.extractMetadata(METADATA_KEY_DURATION));
             boolean audio = "yes".equals(r.extractMetadata(METADATA_KEY_HAS_AUDIO));
-            if (music) {
-                if (!audio || source.duration < 250) throw new IOException("Ses parçası yok");
+            if (music || sound) {
+                if (!audio || source.duration < (music ? 250 : Project.MIN_CLIP)) throw new IOException("Ses parçası yok");
+                if (sound) {
+                    Project.Clip c = (Project.Clip) source;
+                    c.hasAudio = true;
+                    c.out = c.duration;
+                    c.volume = 70;
+                }
             } else {
                 Project.Clip c = (Project.Clip) source;
                 if (source.duration < Project.MIN_CLIP ||
@@ -50,13 +72,6 @@ final class SourceReader {
         } finally {
             r.release();
         }
-
-        if ("content".equals(uri.getScheme())) {
-            // Avoid copying full videos. ACTION_OPEN_DOCUMENT grants survive process restarts.
-            context.getContentResolver().takePersistableUriPermission(uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        }
-        return source;
     }
 
     private static int integer(MediaMetadataRetriever r, int key) {

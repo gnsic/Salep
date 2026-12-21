@@ -129,12 +129,13 @@ public final class ExportService extends Service {
                 job.output = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, fields);
             }
             if (job.output == null) throw new IOException("Hedef oluşturulamadı");
-            Composition composition = Montage.build(job.project, job.resolution, job.fps);
+            Composition composition = Montage.build(this, job.project, job.resolution, job.fps);
             Transformer.Builder builder = new Transformer.Builder(this)
                     .setVideoMimeType(job.hevc ? MimeTypes.VIDEO_H265 : MimeTypes.VIDEO_H264)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
                     .setUsePlatformDiagnostics(false)
-                    .setMuxerFactory(new ContentMuxer.Factory(getContentResolver()))
+                    .setMuxerFactory(new ContentMuxer.Factory(getContentResolver(),
+                            LayerComposition.soundEndUs(job.project)))
                     .setMaxDelayBetweenMuxerSamplesMs(60_000)
                     .addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition c, ExportResult result) {

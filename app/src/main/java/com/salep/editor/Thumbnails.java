@@ -88,6 +88,7 @@ final class Thumbnails {
 
     private Bitmap decode(String uri, long ms, int px) {
         try {
+            if (ms < 0) return Photos.load(context, uri, px);
             if (!uri.equals(source)) {
                 closeReader();
                 reader = new MediaMetadataRetriever();
@@ -102,7 +103,7 @@ final class Thumbnails {
             float scale = (float) px / Math.max(frame.getWidth(), frame.getHeight());
             return Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(frame.getWidth() * scale)),
                     Math.max(1, Math.round(frame.getHeight() * scale)), true);
-        } catch (RuntimeException ex) {
+        } catch (java.io.IOException | RuntimeException ex) {
             closeReader();
             return null;
         }

@@ -8,6 +8,9 @@ import java.util.UUID;
 
 /** Source times and timeline times are milliseconds. Edits never modify the input files. */
 final class Project {
+    // Each pair of rows shares a media type. The first pair keeps the 1.2 draft format.
+    static final int VIDEO = 0, PHOTO = 1, TEXT = 2, SOUND = 3, LANES = 8;
+    static final String[] BADGES = {"V2", "V3", "G1", "G2", "M1", "M2", "S1", "S2"};
     static final long MIN_CLIP = 100;
     static final String[] RATIOS = {"Özgün", "16:9", "9:16", "1:1", "4:5"};
     private static final double[] ASPECTS = {0, 16d / 9, 9d / 16, 1, 4d / 5};
@@ -46,13 +49,39 @@ final class Project {
         Music() { volume = 35; }
     }
 
-    /** An independent, real-time clip on the project clock. Lane 1 is in front of lane 0. */
+    /** An independent interval on the project clock, regardless of cuts or speed changes. */
     static final class Layer {
         Clip clip;
         long start;
         int lane;
         int x = 94, y = 7, size = 38, opacity = 100;
         boolean hidden;
+        int color;
+        boolean box = true;
+
+        int kind() { return lane / 2; }
+        boolean still() { return kind() == PHOTO || kind() == TEXT; }
+        String badge() { return BADGES[lane]; }
+
+        Title title() {
+            Title t = new Title();
+            t.value = clip.name;
+            t.color = color;
+            t.box = box;
+            t.size = size;
+            t.x = x;
+            t.y = y;
+            return t;
+        }
+
+        void apply(Title t) {
+            clip.name = t.value;
+            color = t.color;
+            box = t.box;
+            size = t.size;
+            x = t.x;
+            y = t.y;
+        }
 
         long end() { return start + clip.out - clip.in; }
         boolean contains(long ms) { return ms >= start && ms < end(); }
@@ -67,6 +96,8 @@ final class Project {
             l.size = size;
             l.opacity = opacity;
             l.hidden = hidden;
+            l.color = color;
+            l.box = box;
             return l;
         }
 
@@ -76,6 +107,10 @@ final class Project {
             double scale = Math.min((double) width / clip.width, (double) height / clip.height) * size / 100;
             int w = Math.max(1, Math.min(width, (int) Math.round(clip.width * scale)));
             int h = Math.max(1, Math.min(height, (int) Math.round(clip.height * scale)));
+            place(width, height, w, h, rect);
+        }
+
+        void place(int width, int height, int w, int h, int[] rect) {
             rect[0] = Math.round((width - w) * x / 100f);
             rect[1] = Math.round((height - h) * y / 100f);
             rect[2] = w;
@@ -166,7 +201,7 @@ final class Project {
     Set<String> sources() {
         Set<String> uris = new HashSet<>();
         for (Clip c : clips) uris.add(c.uri);
-        for (Layer l : layers) uris.add(l.clip.uri);
+        for (Layer l : layers) if (l.clip.uri != null) uris.add(l.clip.uri);
         if (music != null) uris.add(music.uri);
         return uris;
     }
@@ -194,10 +229,17 @@ final class Project {
     int currentIndex() { return indexAt(cursor); }
     Clip current() { return clips.get(currentIndex()); }
 
-    int laneCount() {
-        int count = 0;
-        for (Layer l : layers) count = Math.max(count, l.lane + 1);
-        return count;
+    int occupied() {
+        int mask = 0;
+        for (Layer l : layers) mask |= 1 << l.lane;
+        return mask;
+    }
+
+    int laneCount() { return Integer.bitCount(occupied()); }
+
+    boolean full(int kind) {
+        int lane = 2 * kind;
+        return cursor <= duration() - MIN_CLIP && layerAt(lane, cursor) >= 0 && layerAt(lane + 1, cursor) >= 0;
     }
 
     int layerAt(int lane, long time) {
@@ -217,14 +259,64 @@ final class Project {
     }
 
     /** Share a decoder between consecutive clips in a lane. Never overwrite another clip. */
-    int addLayer(Clip source) {
+    int addLayer(Clip source) { return addLayer(source, VIDEO); }
+
+    int addText(String value) {
+        Clip c = new Clip();
+        c.name = value;
+        c.duration = c.out = 3000;
+        return addLayer(c, TEXT);
+    }
+
+    // Move an existing caption without losing its visible interval on a sped-up or trimmed clip.
+    int detachTitle(int index, Title title) {
+        Clip c = clips.get(index);
+        if (!c.titles.contains(title)) return -1;
+        long from = c.localAt(title.from), to = c.localAt(title.to);
+        Clip item = new Clip();
+        item.name = title.value;
+        item.duration = item.out = to - from;
+        int id = insertWhole(item, TEXT, start(index) + from);
+        if (id >= 0) {
+            layers.get(id).apply(title);
+            c.titles.remove(title);
+        }
+        return id;
+    }
+
+    int detachMusic() {
+        if (music == null || (music.loop && music.duration - music.offset < duration())) return -1;
+        Clip item = new Clip();
+        item.name = music.name;
+        item.uri = music.uri;
+        item.duration = music.duration;
+        item.in = music.offset;
+        item.out = Math.min(item.duration, item.in + duration());
+        item.volume = music.volume;
+        item.hasAudio = true;
+        int id = insertWhole(item, SOUND, 0);
+        if (id >= 0) music = null;
+        return id;
+    }
+
+    private int insertWhole(Clip source, int kind, long at) {
+        long oldCursor = cursor;
+        cursor = at;
+        int id = addLayer(source, kind);
+        if (id >= 0 && layers.get(id).clip.out == source.out) return id;
+        if (id >= 0) layers.remove(id);
+        cursor = oldCursor;
+        return -1;
+    }
+
+    int addLayer(Clip source, int kind) {
         long duration = duration();
         long length = Math.min(source.out - source.in, duration);
         if (length < MIN_CLIP) return -1;
         long at = cursor > duration - MIN_CLIP ? duration - length : cursor;
         int lane = -1;
         long best = 0;
-        for (int i = 0; i < 2; i++) {
+        for (int i = kind * 2; i < kind * 2 + 2; i++) {
             if (layerAt(i, at) >= 0) continue;
             long room = Math.min(duration, nextStart(i, at)) - at;
             if (room > best) {
@@ -237,12 +329,18 @@ final class Project {
         Layer l = new Layer();
         l.start = at;
         l.lane = lane;
-        int other = layerAt(1 - lane, at);
+        int other = layerAt(lane ^ 1, at);
         if (other >= 0) {
             Layer visible = layers.get(other);
             l.x = visible.x > 50 ? 6 : 94;
             l.y = visible.y > 50 ? 7 : 93;
-        } else if (lane == 1) { l.x = 6; l.y = 93; }
+        } else if (kind == PHOTO) { l.x = 6; l.y = 7; }
+        else if (lane == 1) { l.x = 6; l.y = 93; }
+        if (kind == TEXT) {
+            l.x = 50;
+            l.y = other < 0 || layers.get(other).y <= 50 ? 90 : 10;
+            l.size = 7;
+        }
         Clip c = l.clip = new Clip();
         c.name = source.name;
         c.uri = source.uri;
@@ -251,7 +349,7 @@ final class Project {
         c.duration = source.duration;
         c.in = source.in;
         c.out = c.in + Math.min(best, length);
-        c.volume = 0;
+        c.volume = kind == SOUND ? source.volume : 0;
         c.fps = source.fps;
         c.hasAudio = source.hasAudio;
         layers.add(l);
@@ -284,14 +382,38 @@ final class Project {
         Layer right = l.copy();
         right.start = cursor;
         l.clip.out = right.clip.in = l.clip.in + cursor - l.start;
+        if (l.still()) {
+            l.clip.duration = l.clip.out = l.clip.out - l.clip.in;
+            right.clip.duration = right.clip.out = right.clip.out - right.clip.in;
+            l.clip.in = right.clip.in = 0;
+        } else {
+            l.clip.fadeOut = right.clip.fadeIn = 0;
+        }
         layers.add(right);
         return layers.size() - 1;
     }
 
     void removeLayer(int index) {
-        layers.remove(index);
-        for (Layer l : layers) if (l.lane == 0) return;
-        for (Layer l : layers) l.lane = 0;
+        int lane = layers.remove(index).lane;
+        if ((lane & 1) != 0) return;
+        for (Layer l : layers) if (l.lane == lane) return;
+        for (Layer l : layers) if (l.lane == lane + 1) l.lane = lane;
+    }
+
+    void swapRows(int kind) {
+        for (Layer l : layers) if (l.kind() == kind) l.lane ^= 1;
+    }
+
+    long room(Layer l) {
+        return Math.max(0, Math.min(duration(), nextStart(l.lane, l.start)) - l.start);
+    }
+
+    void resizeStill(Layer layer, long length) {
+        if (!layer.still() || room(layer) == 0) return;
+        long max = room(layer);
+        layer.clip.in = 0;
+        layer.clip.duration = layer.clip.out = clamp(length, Math.min(MIN_CLIP, max), max);
+        cursor = clamp(cursor, layer.start, layer.end() - 1);
     }
 
     int transition(int cut) { return cut == clips.size() ? outro : clips.get(cut).entry; }

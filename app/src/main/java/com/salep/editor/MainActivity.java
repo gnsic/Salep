@@ -31,7 +31,7 @@ import java.util.function.Consumer;
 import static com.salep.editor.Ui.*;
 
 public final class MainActivity extends Activity {
-    static final int NEW = 1, ADD = 2, MUSIC = 3, SAVE = 4, LAYER = 5;
+    static final int NEW = 1, ADD = 2, MUSIC = 3, SAVE = 4, LAYER = 5, PHOTO = 6, SOUND = 7;
     private final ExecutorService imports = Executors.newSingleThreadExecutor();
     private FrameLayout root;
     private LibraryScreen library;
@@ -226,7 +226,7 @@ public final class MainActivity extends Activity {
     void pick(int action) {
         if (editor != null) editor.pause();
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .setType(action == MUSIC ? "audio/*" : "video/*")
+                .setType(action == MUSIC || action == SOUND ? "audio/*" : action == PHOTO ? "image/*" : "video/*")
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, action == NEW || action == ADD)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
@@ -259,7 +259,7 @@ public final class MainActivity extends Activity {
         } else if (data.getData() != null) uris.add(data.getData());
         if (uris.isEmpty()) return;
         Ui.Sheet sheet = ui.new Sheet(action == MUSIC ? "Müzik açılıyor" :
-                action == LAYER ? "Katman açılıyor" : "Klipler açılıyor");
+                action >= LAYER ? "Katman açılıyor" : "Klipler açılıyor");
         sheet.setCancelable(false);
         ui.add(sheet.content, new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal), MATCH, 8)
                 .setIndeterminate(true);
@@ -271,7 +271,7 @@ public final class MainActivity extends Activity {
                 if (Thread.interrupted()) return;
                 try {
                     if ("content".equals(uri.getScheme())) {
-                        sources.add(SourceReader.read(getApplicationContext(), uri, action == MUSIC));
+                        sources.add(SourceReader.read(getApplicationContext(), uri, action));
                     }
                 } catch (Exception e) {
                     android.util.Log.w("Salep", "Dosya açılamadı", e);
@@ -293,8 +293,9 @@ public final class MainActivity extends Activity {
                     p.name = name.substring(0, Math.min(name.length(), 48));
                     drafts.save(p);
                     open(p, false);
-                } else if (action == LAYER && editor != null) {
-                    editor.addLayer((Project.Clip) sources.get(0));
+                } else if (action >= LAYER && editor != null) {
+                    editor.addLayer((Project.Clip) sources.get(0), action == PHOTO ? Project.PHOTO
+                            : action == SOUND ? Project.SOUND : Project.VIDEO);
                 } else if (editor != null) {
                     editor.append(sources);
                 }

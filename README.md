@@ -2,7 +2,7 @@
 
 Android 8 ve üzeri için Türkçe, çevrimdışı video düzenleyici.
 
-**[Salep 1.2 APK’yı indir](https://raw.githubusercontent.com/gnsic/Salep/refs/tags/v1.2/apk/Salep.apk)** · [Ekran görüntüsü](docs/salep.png)
+**[Salep 1.3 APK’yı indir](https://raw.githubusercontent.com/gnsic/Salep/refs/tags/v1.3/apk/Salep.apk)** · [Ekran görüntüsü](docs/salep.png)
 
 Önceki sürümü kaldırmadan APK’yı açıp **Güncelle** seçeneğine dokun. Böylece taslakların korunur.
 
@@ -10,10 +10,11 @@ Android 8 ve üzeri için Türkçe, çevrimdışı video düzenleyici.
 
 **Yeni proje** ile videoları seç veya **Yörünge** örneğini aç. Zaman çizelgesinde bir klibe dokun, düzenle ve ✓ ile uygula. İki parmakla zaman çizelgesini yakınlaştırabilirsin.
 
-- **Katman → Telefondan video seç** ile oynatma çizgisine bir video ekle. Ana videonun üzerinde iki video aynı anda oynayabilir. Her satıra art arda klip ekleyebilirsin. Ana video bittiğinde katmanlar da kesilir.
-- Katmanın zamanını değiştirmek için şeridini sürükle. Önizlemede videoyu taşı veya iki parmakla boyutlandır. **Yerleşim** ile opaklığı, **Ses** ile varsayılan olarak kapalı olan katman sesini ayarla. Göz simgesi bir klibi gizler, çift ok iki satırın sırasını değiştirir.
-- **Kırp** bölümünde iki tutamacı sürükle. Oklarla birer kare ilerle veya **Burada** ile oynatma çizgisini sınır olarak seç.
-- **Metin** bölümünde + ile aynı klibe birden fazla yazı ekle. **Süre** ile görünme aralığını seç. **Konum** açıkken yazıyı görüntü üzerinde sürükle.
+- **Katman** ile oynatma çizgisinden başlayacak bir video, görsel, metin veya ses ekle. Her tür için iki bağımsız satır var. Aynı satıra art arda birden fazla parça koyabilirsin. Ana video projenin süresini belirler.
+- Şeride dokunarak katmanı seç. Başlangıcını değiştirmek için yatay sürükle veya **Zaman** aracını aç. Tüm satırları görmek için çizelgeyi yukarı veya aşağı kaydır.
+- **Görsel** ve **metin** katmanlarını önizlemede taşı, iki parmakla boyutlandır. **Süre** ile görünme aralığını, **Yerleşim** ile konumu ve opaklığı ayarla. Yazıyı, rengini ve zeminini değiştirmek için **Metin** aracını aç.
+- **Ses** katmanında **Kırp → Kaynak** ile ses dosyasının istediğin bölümünü seç. **Ses** ile düzeyi ve açılıp kısılma sürelerini ayarla. Üst videolar sessiz başlar.
+- **Klibin metinleri → Metni katmana taşı** ile eski bir yazıyı bağımsız düzenleyebilirsin. Arka plan müziği için **Sesi katmana taşı** seçeneğini kullan. Şarkı tekrarlanıyorsa önce **Bir kez çal** seç.
 - **Kadraj → Hareket** altında başlangıç ve bitiş kadrajlarını ayarla. **Geçiş** ile klipler arasına, videonun başına veya sonuna siyah ya da beyaz geçiş ekle.
 - **Dışa aktar** ile ayrı bir MP4 kaydet. H.264 ve destekli cihazlarda HEVC kullanabilirsin. Bit hızını elle seçtiğinde tahmini dosya boyutu gösterilir. Gerçek boyut görüntüye ve cihazın kodlayıcısına bağlıdır.
 
@@ -27,7 +28,7 @@ JDK 17 ve Android SDK 36 ile `./gradlew assembleDebug` komutunu çalıştır. Ç
 
 ## Örnek video
 
-Yörünge, [NASA Johnson Space Center, Earth Science and Remote Sensing Unit](https://eol.jsc.nasa.gov/BeyondThePhotography/CrewEarthObservationsVideos/) arşivinden kırpılmış, hızlandırılmış ve renkleri düzenlenmiş üç kesit içerir. Görüntüler ISS mürettebatı tarafından çekilmiştir.
+Yörünge, [NASA Johnson Space Center, Earth Science and Remote Sensing Unit](https://eol.jsc.nasa.gov/BeyondThePhotography/CrewEarthObservationsVideos/) arşivinden kırpılmış, hızlandırılmış ve renkleri düzenlenmiş üç kesit içerir. Görsel katmanı aynı görüntülerden alınmıştır. Kısa müzik örnek proje için oluşturulmuştur. Görüntüler ISS mürettebatı tarafından çekilmiştir.
 
 - [Aurora Borealis from Canada to Central U.S.](https://eol.jsc.nasa.gov/BeyondThePhotography/CrewEarthObservationsVideos/#uscoastaurora_iss_20120208_2)
 - [European City Lights](https://eol.jsc.nasa.gov/BeyondThePhotography/CrewEarthObservationsVideos/#europecitylights_iss_20120414)

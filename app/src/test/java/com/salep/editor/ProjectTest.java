@@ -128,6 +128,98 @@ public class ProjectTest {
         assertArrayEquals(new int[]{360, 0, 360, 640}, rect);
     }
 
+    @Test public void independentRowsKeepTheirTimesAcrossCutsAndRestore() {
+        Project p = video();
+        Project.Clip photo = new Project.Clip();
+        photo.name = "Damga";
+        photo.uri = "content://image/1";
+        photo.duration = photo.out = 3000;
+        photo.width = 300;
+        photo.height = 200;
+        p.cursor = 300;
+        assertEquals(0, p.addLayer(photo, Project.PHOTO));
+        assertEquals(1, p.addText("Merhaba"));
+        p.layers.get(1).color = 3;
+        p.layers.get(1).box = false;
+        p.cursor = 800;
+        assertEquals(2, p.addText("Üst satır"));
+        assertTrue(p.full(Project.TEXT));
+        assertEquals(-1, p.addText("Yer yok"));
+        assertFalse(p.full(Project.PHOTO));
+        assertTrue(p.split());
+        p.current().speed = 100;
+        assertEquals(3300, p.layers.get(0).end());
+        assertEquals(3300, p.layers.get(1).end());
+        p.swapRows(Project.TEXT);
+        p.removeLayer(2);
+        assertEquals(2, p.laneCount());
+        assertEquals(0, p.layerAt(2, 1500));
+        assertEquals(1, p.layerAt(4, 1500));
+        Gson gson = new Gson();
+        Project read = gson.fromJson(gson.toJson(p), Project.class);
+        assertEquals("Merhaba", read.layers.get(1).title().value);
+        assertEquals(3, read.layers.get(1).color);
+        assertFalse(read.layers.get(1).box);
+        assertTrue(read.sources().contains(photo.uri));
+        assertFalse(read.sources().contains(null));
+    }
+
+    @Test public void durationAndSplitDoNotOverwriteNextGraphic() {
+        Project p = video();
+        p.addText("Yazı");
+        Project.Layer first = p.layers.get(0);
+        p.resizeStill(first, 800);
+        p.cursor = 1200;
+        p.addText("Sonraki");
+        p.resizeStill(first, 5000);
+        assertEquals(1200, first.end());
+        p.cursor = 500;
+        int right = p.splitLayer(0);
+        assertEquals(2, right);
+        assertEquals(0, p.layers.get(right).clip.in);
+        assertEquals(700, p.layers.get(right).clip.out);
+        assertEquals(1, p.layerAt(first.lane, 1200));
+        p.layers.get(right).clip.name = "Yeni";
+        assertEquals("Yazı", first.clip.name);
+    }
+
+    @Test public void detachPreservesSpeedAdjustedCaptionAndMusicOffset() {
+        Project p = video();
+        Project.Title t = new Project.Title();
+        t.value = "Klip metni";
+        t.from = 2000;
+        t.to = 5200;
+        t.color = 2;
+        p.current().titles.add(t);
+        assertEquals(0, p.detachTitle(0, t));
+        assertTrue(p.current().titles.isEmpty());
+        Project.Layer moved = p.layers.get(0);
+        assertEquals(500, moved.start);
+        assertEquals(2100, moved.end());
+        assertEquals(t.color, moved.color);
+        p.music = new Project.Music();
+        p.music.uri = "content://music/1";
+        p.music.duration = 3400;
+        p.music.offset = 400;
+        assertEquals(-1, p.detachMusic());
+        assertNotNull(p.music);
+        p.music.loop = false;
+        assertEquals(1, p.detachMusic());
+        assertNull(p.music);
+        Project.Layer audio = p.layers.get(1);
+        assertEquals(0, audio.start);
+        assertEquals(400, audio.clip.in);
+        assertEquals(3000, audio.end());
+        assertEquals(35, audio.clip.volume);
+        assertTrue(audio.clip.hasAudio);
+        p.cursor = 1000;
+        audio.clip.fadeIn = audio.clip.fadeOut = 200;
+        int right = p.splitLayer(1);
+        assertEquals(1400, p.layers.get(right).clip.in);
+        assertEquals(0, audio.clip.fadeOut);
+        assertEquals(200, p.layers.get(right).clip.fadeOut);
+    }
+
     @Test public void splitPreservesMotionAndCopiesOnlyVisibleTitles() {
         Project p = video();
         Project.Clip left = p.current();

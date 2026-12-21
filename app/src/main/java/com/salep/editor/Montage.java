@@ -1,5 +1,7 @@
 package com.salep.editor;
 
+import android.content.Context;
+
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
@@ -29,15 +31,12 @@ final class Montage {
 
     private Montage() {}
 
-    static Composition build(Project project, int shortSide, int maxFps) {
-        return build(project, shortSide, maxFps, true);
-    }
-
     static Composition basePreview(Project project, int shortSide) {
-        return build(project, shortSide, 30, false);
+        return build(null, project, shortSide, 30);
     }
 
-    private static Composition build(Project project, int shortSide, int maxFps, boolean export) {
+    static Composition build(Context context, Project project, int shortSide, int maxFps) {
+        boolean layered = context != null && !project.layers.isEmpty();
         int[] size = project.canvas(shortSide);
         List<EditedMediaItem> items = new ArrayList<>();
         boolean audio = false;
@@ -63,10 +62,11 @@ final class Montage {
             items.add(clip.build());
         }
         List<EditedMediaItemSequence> sequences = new ArrayList<>();
-        LayerComposition layout = export && !project.layers.isEmpty()
+        LayerComposition layout = layered
                 ? LayerComposition.append(project, size[0], size[1], maxFps, sequences) : null;
         sequences.add(audio ? EditedMediaItemSequence.withAudioAndVideoFrom(items)
                 : EditedMediaItemSequence.withVideoFrom(items));
+        if (layered) LayerComposition.sounds(project, sequences);
         Project.Music music = project.music;
         if (music != null && music.volume > 0) {
             long end = Math.min(music.duration, music.offset + project.duration());
@@ -85,6 +85,7 @@ final class Montage {
                 && project.clips.get(0).in == 0;
         Composition.Builder result = new Composition.Builder(sequences);
         if (layout != null) result.setVideoCompositorSettings(layout);
+        if (layered && LayerComposition.graphics(context, project, size, result)) passthrough = false;
         return result
                 .setHdrMode(passthrough ? Composition.HDR_MODE_KEEP_HDR
                         : Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)

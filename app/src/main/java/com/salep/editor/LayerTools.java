@@ -13,7 +13,7 @@ final class LayerTools extends Ui {
     private final Editor editor;
     private final TextView name, timing;
     private final ImageView visibility, order;
-    private final LinearLayout sound;
+    private final LinearLayout sound, trim, layout, text, duration;
 
     LayerTools(Editor editor) {
         super(editor.context);
@@ -36,8 +36,10 @@ final class LayerTools extends Ui {
         line(view);
         LinearLayout bar = weight(view, row(), MATCH);
         weight(bar, tool(R.drawable.ic_split, "Böl", this::split), MATCH);
-        weight(bar, tool(R.drawable.ic_trim, "Kırp", () -> editor.tool(ToolPanel.LAYER_TRIM)), MATCH);
-        weight(bar, tool(R.drawable.ic_fit, "Yerleşim", () -> editor.tool(ToolPanel.LAYER_LAYOUT)), MATCH);
+        trim = weight(bar, tool(R.drawable.ic_trim, "Kırp", () -> editor.tool(ToolPanel.LAYER_TRIM)), MATCH);
+        duration = weight(bar, tool(R.drawable.ic_trim, "Süre", () -> editor.tool(ToolPanel.LAYER_DURATION)), MATCH);
+        text = weight(bar, tool(R.drawable.ic_text, "Metin", () -> editor.tool(ToolPanel.LAYER_TEXT)), MATCH);
+        layout = weight(bar, tool(R.drawable.ic_fit, "Yerleşim", () -> editor.tool(ToolPanel.LAYER_LAYOUT)), MATCH);
         weight(bar, tool(R.drawable.ic_time, "Zaman", () -> editor.tool(ToolPanel.LAYER_TIME)), MATCH);
         sound = weight(bar, tool(R.drawable.ic_volume, "Ses", this::volume), MATCH);
         weight(bar, tool(R.drawable.ic_trash, "Sil", this::remove), MATCH);
@@ -45,15 +47,17 @@ final class LayerTools extends Ui {
 
     void menu() {
         Project p = editor.project;
-        Sheet sheet = new Sheet("Video katmanı");
-        if (p.cursor <= p.duration() - Project.MIN_CLIP && p.layerAt(0, p.cursor) >= 0
-                && p.layerAt(1, p.cursor) >= 0) {
-            add(sheet.content, body("İki satır da dolu. Yeni video için çizgiyi boş bir aralığa taşı."), MATCH, WRAP);
-        } else {
-            sheet.option(R.drawable.ic_plus, "Telefondan video seç", ACCENT,
-                    () -> editor.host.pick(MainActivity.LAYER));
-            sheet.option(R.drawable.ic_video, editor.selectedLayer < 0 ? "Seçili klibi kullan" : "Ana klibi kullan",
-                    TEXT, () -> editor.addLayer(p.current()));
+        Sheet sheet = new Sheet("Katman ekle");
+        option(sheet, Project.VIDEO, R.drawable.ic_video, "Telefondan video seç",
+                () -> editor.host.pick(MainActivity.LAYER));
+        option(sheet, Project.PHOTO, R.drawable.ic_photo, "Görsel seç",
+                () -> editor.host.pick(MainActivity.PHOTO));
+        option(sheet, Project.TEXT, R.drawable.ic_text, "Metin ekle", editor::addText);
+        option(sheet, Project.SOUND, R.drawable.ic_music, "Ses seç",
+                () -> editor.host.pick(MainActivity.SOUND));
+        if (!p.full(Project.VIDEO)) {
+            sheet.option(R.drawable.ic_copy, "Ana klibi kullan", MUTED,
+                    () -> editor.addLayer(p.current(), Project.VIDEO));
         }
         if (!p.layers.isEmpty()) {
             space(sheet.content, 8);
@@ -63,7 +67,7 @@ final class LayerTools extends Ui {
                 Project.Layer l = p.layers.get(i);
                 String stamp = l.start >= p.duration() ? "Video dışında" : exact(l.start);
                 sheet.option(l.hidden ? R.drawable.ic_hidden : R.drawable.ic_layers,
-                        "V" + (l.lane + 2) + "   " + stamp + "   " + l.clip.name, TEXT, () -> {
+                        l.badge() + "   " + stamp + "   " + l.clip.name, TEXT, () -> {
                             editor.selectLayer(pos);
                             editor.seek(Math.min(l.start, p.duration() - 1));
                         });
@@ -72,15 +76,30 @@ final class LayerTools extends Ui {
         sheet.show();
     }
 
+    private void option(Sheet sheet, int kind, int icon, String label, Runnable add) {
+        if (editor.project.full(kind)) {
+            sheet.option(icon, label + "  ·  Satırlar dolu", MUTED,
+                    () -> editor.host.toast("Bu noktada iki satır da dolu. Çizgiyi boş bir aralığa taşı."));
+        } else sheet.option(icon, label, TEXT, add);
+    }
+
     void show(int index) {
         view.setVisibility(index < 0 ? View.GONE : View.VISIBLE);
         if (index < 0) return;
         Project.Layer l = editor.project.layers.get(index);
-        name.setText("V" + (l.lane + 2) + "   " + l.clip.name);
+        name.setText(l.badge() + "   " + l.clip.name);
+        boolean audio = l.kind() == Project.SOUND;
+        trim.setVisibility(l.still() ? View.GONE : View.VISIBLE);
+        duration.setVisibility(l.still() ? View.VISIBLE : View.GONE);
+        text.setVisibility(l.kind() == Project.TEXT ? View.VISIBLE : View.GONE);
+        layout.setVisibility(audio ? View.GONE : View.VISIBLE);
+        sound.setVisibility(l.still() ? View.GONE : View.VISIBLE);
         times(l);
-        order.setVisibility(editor.project.laneCount() > 1 ? View.VISIBLE : View.GONE);
-        visibility.setImageResource(l.hidden ? R.drawable.ic_hidden : R.drawable.ic_visible);
-        visibility.setContentDescription(l.hidden ? "Katmanı göster" : "Katmanı gizle");
+        order.setVisibility((editor.project.occupied() & (1 << (l.lane ^ 1))) != 0 ? View.VISIBLE : View.GONE);
+        visibility.setImageResource(audio ? l.hidden ? R.drawable.ic_mute : R.drawable.ic_volume
+                : l.hidden ? R.drawable.ic_hidden : R.drawable.ic_visible);
+        visibility.setContentDescription(audio ? l.hidden ? "Sesi etkinleştir" : "Sesi kapat"
+                : l.hidden ? "Katmanı göster" : "Katmanı gizle");
         visibility.setTooltipText(visibility.getContentDescription());
         ((ImageView) sound.getChildAt(0)).setImageResource(l.clip.volume > 0
                 ? R.drawable.ic_volume : R.drawable.ic_mute);
@@ -97,7 +116,7 @@ final class LayerTools extends Ui {
 
     private void swap() {
         Project p = editor.project.copy();
-        for (Project.Layer l : p.layers) l.lane = 1 - l.lane;
+        p.swapRows(p.layers.get(editor.selectedLayer).kind());
         editor.applyLayers(p, editor.selectedLayer);
     }
 
@@ -122,12 +141,16 @@ final class LayerTools extends Ui {
         Project p = editor.project.copy();
         Project.Layer l = p.layers.get(editor.selectedLayer);
         p.cursor = l.end() <= p.duration() - Project.MIN_CLIP ? l.end() : l.start;
-        int index = p.addLayer(l.clip);
+        int index = p.addLayer(l.clip, l.kind());
         if (index < 0) {
             editor.host.toast("Kopya için boş bir aralık yok.");
             return;
         }
         Project.Layer copy = p.layers.get(index);
+        copy.color = l.color;
+        copy.box = l.box;
+        copy.clip.fadeIn = l.clip.fadeIn;
+        copy.clip.fadeOut = l.clip.fadeOut;
         copy.size = l.size;
         copy.opacity = l.opacity;
         copy.x = l.contains(copy.start) ? 100 - l.x : l.x;

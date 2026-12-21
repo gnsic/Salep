@@ -138,7 +138,7 @@ final class Editor extends Ui implements Timeline.Listener {
         weight(first, tool(R.drawable.ic_color, "Renk", () -> tool(ToolPanel.COLOR)), MATCH);
         LinearLayout second = weight(grid, row(), MATCH);
         weight(second, tool(R.drawable.ic_crop, "Kadraj", () -> tool(ToolPanel.CROP)), MATCH);
-        weight(second, tool(R.drawable.ic_text, "Metin", () -> tool(ToolPanel.TEXT_TOOL)), MATCH);
+        weight(second, tool(R.drawable.ic_text, "Metin", this::textMenu), MATCH);
         weight(second, tool(R.drawable.ic_transition, "Geçiş", () -> tool(ToolPanel.TRANSITION)), MATCH);
         weight(second, tool(R.drawable.ic_reorder, "Sırala", () -> tool(ToolPanel.ORDER)), MATCH);
         weight(second, tool(R.drawable.ic_trash, "Sil", this::remove), MATCH);
@@ -160,7 +160,8 @@ final class Editor extends Ui implements Timeline.Listener {
         header.getLayoutParams().height = dp(compact ? 50 : 58);
         transport.getLayoutParams().height = dp(compact ? 50 : 60);
         int lanes = project.laneCount();
-        int tray = (compact ? 281 : 315) + (lanes > 1 ? 28 : 0);
+        int shown = Math.min(lanes, compact ? 3 : height >= 730 ? 5 : 4);
+        int tray = (compact ? 281 : 315) + Math.max(0, shown - 1) * (compact ? 23 : 28);
         boolean shortTray = landscape && height < 364;
         // Give short landscape screens the full height for the timeline and contextual tools.
         LinearLayout toolbarHost = shortTray ? viewer : view;
@@ -170,7 +171,8 @@ final class Editor extends Ui implements Timeline.Listener {
         }
         int trackHeight = shortTray ? 76 : 104;
         if (lanes > 0) {
-            trackHeight = shortTray ? 70 + 23 * lanes : compact ? 86 + 32 * lanes : 96 + 35 * lanes;
+            trackHeight = shortTray ? Math.min(126, 70 + 23 * shown)
+                    : (compact ? 88 : 97) + (compact ? 28 : 32) * shown;
         }
         track.getLayoutParams().height = dp(trackHeight);
         boolean tight = shortTray || (compact && lanes > 0);
@@ -372,6 +374,7 @@ final class Editor extends Ui implements Timeline.Listener {
             if (project.music != null) tool(ToolPanel.MUSIC);
             else {
                 Sheet s = new Sheet("Klipte ses yok");
+                s.option(R.drawable.ic_volume, "Ses katmanı ekle", TEXT, () -> host.pick(MainActivity.SOUND));
                 s.option(R.drawable.ic_music, "Müzik ekle", TEXT, () -> host.pick(MainActivity.MUSIC));
                 s.show();
             }
@@ -425,9 +428,30 @@ final class Editor extends Ui implements Timeline.Listener {
         else layerTools.copy();
     }
 
-    void addLayer(Project.Clip source) {
+    private void textMenu() {
+        pause();
+        Sheet sheet = new Sheet("Metin");
+        sheet.option(R.drawable.ic_text, "Metin katmanı ekle", ACCENT, this::addText);
+        sheet.option(R.drawable.ic_video, project.current().titles.isEmpty() ? "Klibe bağlı metin ekle" : "Klibin metinleri",
+                TEXT, () -> tool(ToolPanel.TEXT_TOOL));
+        sheet.show();
+    }
+
+    void addText() {
+        pause();
+        host.input("Metin ekle", "", 140, true, value -> {
+            if (value.isEmpty()) return;
+            Project p = project.copy();
+            insert(p, p.addText(value));
+        });
+    }
+
+    void addLayer(Project.Clip source, int kind) {
         Project p = project.copy();
-        int index = p.addLayer(source);
+        insert(p, p.addLayer(source, kind));
+    }
+
+    private void insert(Project p, int index) {
         if (index < 0) {
             host.toast("Bu konumda yer yok. Oynatma çizgisini boş bir aralığa taşı.");
             return;
