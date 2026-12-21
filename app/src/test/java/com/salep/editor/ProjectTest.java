@@ -81,15 +81,14 @@ public class ProjectTest {
         assertEquals(0, p.layers.get(0).clip.volume);
         assertEquals(100, p.layers.get(0).clip.speed);
         assertEquals(1, p.addLayer(c));
-        assertEquals(-1, p.addLayer(c));
-        assertEquals(2, p.laneCount());
+        assertEquals(2, p.addLayer(c));
+        assertEquals(3, p.laneCount());
         assertTrue(p.sources().contains(c.uri));
         p.cursor = 1500;
-        assertEquals(2, p.addLayer(c));
-        assertEquals(0, p.layerAt(0, 1499));
-        assertEquals(2, p.layerAt(0, 1500));
-        p.moveLayer(p.layers.get(2), 200);
-        assertEquals(1500, p.layers.get(2).start);
+        assertEquals(3, p.addLayer(c));
+        assertEquals(java.util.Arrays.asList(0, 3), p.rows(Project.VIDEO).get(0));
+        p.moveLayer(p.layers.get(3), 200);
+        assertEquals(1500, p.layers.get(3).start);
         assertEquals(4000, p.duration());
     }
 
@@ -110,7 +109,8 @@ public class ProjectTest {
         assertEquals(4000, p.duration());
         Gson gson = new Gson();
         Project read = gson.fromJson(gson.toJson(p), Project.class);
-        assertEquals(1, read.layerAt(0, 1400));
+        assertEquals(1400, read.layers.get(1).start);
+        assertTrue(read.layers.get(0).sameRow(read.layers.get(1)));
         assertEquals(70, read.layers.get(1).opacity);
     }
 
@@ -143,18 +143,19 @@ public class ProjectTest {
         p.layers.get(1).box = false;
         p.cursor = 800;
         assertEquals(2, p.addText("Üst satır"));
-        assertTrue(p.full(Project.TEXT));
-        assertEquals(-1, p.addText("Yer yok"));
-        assertFalse(p.full(Project.PHOTO));
+        assertEquals(3, p.addText("Üçüncü satır"));
+        assertEquals("M3", p.layers.get(3).badge());
+        assertEquals(1, p.laneCount(Project.PHOTO));
         assertTrue(p.split());
         p.current().speed = 100;
         assertEquals(3300, p.layers.get(0).end());
         assertEquals(3300, p.layers.get(1).end());
-        p.swapRows(Project.TEXT);
+        p.moveRow(1, 2);
         p.removeLayer(2);
-        assertEquals(2, p.laneCount());
-        assertEquals(0, p.layerAt(2, 1500));
-        assertEquals(1, p.layerAt(4, 1500));
+        assertEquals(3, p.laneCount());
+        assertEquals("G1", p.layers.get(0).badge());
+        assertEquals("M2", p.layers.get(1).badge());
+        assertEquals("M1", p.layers.get(2).badge());
         Gson gson = new Gson();
         Project read = gson.fromJson(gson.toJson(p), Project.class);
         assertEquals("Merhaba", read.layers.get(1).title().value);
@@ -162,6 +163,91 @@ public class ProjectTest {
         assertFalse(read.layers.get(1).box);
         assertTrue(read.sources().contains(photo.uri));
         assertFalse(read.sources().contains(null));
+    }
+
+    @Test public void legacyRowsRetainTypeOrderAndBadgeAfterSavingAgain() {
+        Gson gson = new Gson();
+        String[] old = {"V2", "V3", "G1", "G2", "M1", "M2", "S1", "S2"};
+        Project p = video();
+        for (int i = 0; i < old.length; i++) {
+            Project.Layer l = gson.fromJson("{\"lane\":" + i + "}", Project.Layer.class);
+            l.clip = p.current().copy();
+            p.layers.add(l);
+        }
+        p.upgradeLayers();
+        p = gson.fromJson(gson.toJson(p), Project.class);
+        p.upgradeLayers();
+        for (int i = 0; i < old.length; i++) assertEquals(old[i], p.layers.get(i).badge());
+        assertEquals("M3", p.layers.get(p.addText("Yeni")).badge());
+    }
+
+    @Test public void rowsGrowIndependentlyBeyondBitMasksAndSurviveRoundTrip() {
+        Project p = video();
+        for (int i = 0; i < 100; i++) {
+            for (int kind = Project.VIDEO; kind <= Project.SOUND; kind++) {
+                int id = kind == Project.TEXT ? p.addText("Metin " + i) : p.addLayer(p.current(), kind);
+                Project.Layer l = p.layers.get(id);
+                assertEquals(i, l.lane);
+                l.hidden = i == 1;
+            }
+        }
+        Gson gson = new Gson();
+        Project read = gson.fromJson(gson.toJson(p), Project.class);
+        read.upgradeLayers();
+        assertEquals(400, read.laneCount());
+        assertEquals("V101", read.layers.get(396).badge());
+        assertEquals("G100", read.layers.get(397).badge());
+        assertEquals("M100", read.layers.get(398).badge());
+        assertEquals("S100", read.layers.get(399).badge());
+        read.moveRow(2, 99);
+        assertEquals("M100", read.layers.get(2).badge());
+        assertEquals("M99", read.layers.get(398).badge());
+        assertEquals("S100", read.layers.get(399).badge());
+        read.removeLayer(0);
+        assertEquals(99, read.laneCount(Project.VIDEO));
+        assertEquals(100, read.laneCount(Project.TEXT));
+        assertEquals("M1", p.layers.get(2).badge());
+    }
+
+    @Test public void insertUsesAWholeIntervalAndMovesEveryPartOfARow() {
+        Project p = video();
+        p.cursor = 1000;
+        p.addText("Sonra");
+        p.cursor = 0;
+        p.addText("Uzun");
+        assertEquals(3000, p.layers.get(1).end());
+        assertEquals("M2", p.layers.get(1).badge());
+        p.cursor = 600;
+        int split = p.splitLayer(1);
+        p.addText("Üst");
+        p.moveRow(split, 0);
+        assertEquals("M1", p.layers.get(1).badge());
+        assertEquals("M1", p.layers.get(split).badge());
+        assertEquals("M2", p.layers.get(0).badge());
+        p.removeLayer(split);
+        assertEquals(3, p.laneCount(Project.TEXT));
+        p.removeLayer(1);
+        assertEquals("M1", p.layers.get(0).badge());
+        assertEquals("M2", p.layers.get(1).badge());
+    }
+
+    @Test public void sharedPiecesCanBeSeparatedBeforeMovingThemOverEachOther() {
+        Project p = video();
+        int first = p.addText("İlk");
+        p.cursor = 1000;
+        int second = p.splitLayer(first);
+        Project.Layer part = p.layers.get(second);
+        assertTrue(p.sharesRow(part));
+        p.separateLayer(second);
+        assertFalse(p.sharesRow(part));
+        assertEquals(1000, part.start);
+        assertEquals(3000, part.end());
+        p.moveLayer(part, 0);
+        assertEquals(0, part.start);
+        assertEquals(1000, p.layers.get(first).end());
+        p.separateLayer(second);
+        assertEquals(2, p.laneCount(Project.TEXT));
+        assertEquals("M3", p.layers.get(p.addText("Üst")).badge());
     }
 
     @Test public void durationAndSplitDoNotOverwriteNextGraphic() {
@@ -178,7 +264,7 @@ public class ProjectTest {
         assertEquals(2, right);
         assertEquals(0, p.layers.get(right).clip.in);
         assertEquals(700, p.layers.get(right).clip.out);
-        assertEquals(1, p.layerAt(first.lane, 1200));
+        assertEquals(java.util.Arrays.asList(0, 2, 1), p.rows(Project.TEXT).get(0));
         p.layers.get(right).clip.name = "Yeni";
         assertEquals("Yazı", first.clip.name);
     }

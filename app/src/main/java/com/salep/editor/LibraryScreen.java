@@ -192,7 +192,7 @@ final class LibraryScreen extends Ui {
         Sheet s = new Sheet("Salep");
         add(s.content, body("Yeni proje ile bir veya daha fazla video seç. Zaman çizelgesinde düzenlemek istediğin klibe dokun. İki parmakla yakınlaştırabilir, oklarla kare kare ilerleyebilirsin."), MATCH, WRAP);
         space(s.content, 14);
-        add(s.content, body("Katman ile video, görsel, metin veya ses ekle. Şeridi sürükleyerek başlangıcını, Süre veya Kırp ile uzunluğunu ayarla. Satırlar sığmazsa çizelgeyi yukarı veya aşağı kaydır. Katmanlar ana video bittiğinde kesilir."), MATCH, WRAP);
+        add(s.content, body("Katman ile video, görsel, metin veya ses ekle. Seçtiğin aralık doluysa yeni bir satır açılır. Satırlar arasında dikey kaydır. Bir şeridi yatay sürükleyerek başlangıcını, Süre veya Kırp ile uzunluğunu ayarla. Ana video projenin süresini belirler."), MATCH, WRAP);
         space(s.content, 14);
         add(s.content, body("Görseli veya yazıyı önizlemede sürükle, iki parmakla boyutlandır. Ses satırında düzeyi ve sesin açılıp kısılma süresini seç. Kadraj içinde Hareket ile klibin başı ve sonu için farklı kadrajlar seç."), MATCH, WRAP);
         space(s.content, 18);

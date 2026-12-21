@@ -51,6 +51,7 @@ final class Drafts {
                         Project p = JSON.fromJson(json, Project.class);
                         if (!file.getName().equals(p.id + ".json") || p.clips.isEmpty()) continue;
                         for (Project.Clip clip : p.clips) clip.upgradeText();
+                        p.upgradeLayers();
                         p.cursor = Project.clamp(p.cursor, 0, p.duration());
                         result.add(p);
                     } catch (IOException | RuntimeException e) {

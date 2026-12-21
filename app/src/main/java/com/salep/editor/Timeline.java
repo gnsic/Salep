@@ -11,8 +11,15 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.OverScroller;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import static com.salep.editor.Ui.*;
 
@@ -39,6 +46,8 @@ final class Timeline extends View {
     private final Path path = new Path();
     private final Path shade = new Path();
     private final ScaleGestureDetector pinch;
+    private final OverScroller scroller;
+    private VelocityTracker velocity;
     private final Runnable redraw = this::invalidate;
     private Project project;
     private long duration, cursor;
@@ -47,10 +56,11 @@ final class Timeline extends View {
     private boolean scaled, pan;
     private long initialTime;
     private int selected;
-    private static final int MAIN = -1;
     private static final int[] COLORS = {0xff92ceff, 0xffcdb2ff, 0xffffd383, 0xff79dcc3};
-    private final int[] rows = new int[Project.LANES + 1];
-    private int layerIndex = -1, lanes;
+    private final List<List<Integer>> rows = new ArrayList<>();
+    private int[] layerRows;
+    private String[] badges;
+    private int layerIndex = -1, mainRow;
     private float yScroll, initialY, initialScroll;
     private boolean pendingTouch, vertical, reveal;
     private int touchedLayer = -1;
@@ -65,6 +75,7 @@ final class Timeline extends View {
         this.thumbnails = thumbnails;
         this.listener = listener;
         d = context.getResources().getDisplayMetrics().density;
+        scroller = new OverScroller(context);
         setFocusable(true);
         setClickable(true);
         setContentDescription("Zaman çizelgesi");
@@ -80,17 +91,21 @@ final class Timeline extends View {
     }
 
     void setProject(Project p) {
+        scroller.forceFinished(true);
         project = p;
-        int mask = p.occupied();
-        lanes = 0;
-        for (int i = Project.SOUND * 2 - 1; i >= 0; i--) {
-            if ((mask & (1 << i)) != 0) rows[lanes++] = i;
+        rows.clear();
+        for (int kind = Project.VIDEO; kind <= Project.TEXT; kind++) rows.addAll(p.rows(kind));
+        Collections.reverse(rows);
+        mainRow = rows.size();
+        rows.add(Collections.emptyList());
+        rows.addAll(p.rows(Project.SOUND));
+        layerRows = new int[p.layers.size()];
+        badges = new String[rows.size()];
+        for (int i = 0; i < rows.size(); i++) {
+            List<Integer> row = rows.get(i);
+            if (!row.isEmpty()) badges[i] = p.layers.get(row.get(0)).badge();
+            for (int clip : row) layerRows[clip] = i;
         }
-        rows[lanes++] = MAIN;
-        for (int i = Project.SOUND * 2; i < Project.LANES; i++) {
-            if ((mask & (1 << i)) != 0) rows[lanes++] = i;
-        }
-        lanes--;
         reveal = true;
         duration = p.duration();
         if (zoom > maxZoom()) zoom = maxZoom();
@@ -99,7 +114,8 @@ final class Timeline extends View {
     }
 
     void selectLayer(int index) {
-        if (layerIndex != index) reveal = true;
+        scroller.forceFinished(true);
+        reveal = true;
         layerIndex = index;
         invalidate();
     }
@@ -141,34 +157,26 @@ final class Timeline extends View {
         float limit = scrollLimit();
         yScroll = Math.min(limit, yScroll);
         if (reveal) {
-            int chosen = layerIndex < 0 ? MAIN : project.layers.get(layerIndex).lane;
-            float y = 0;
-            for (int i = 0; i <= lanes; i++) {
-                float h = rowSize(rows[i]);
-                if (rows[i] == chosen) {
-                    yScroll = Math.max(0, Math.min(limit, Math.min(y, Math.max(yScroll, y + h - viewport()))));
-                    break;
-                }
-                y += h;
-            }
+            int chosen = layerIndex < 0 ? mainRow : layerRows[layerIndex];
+            float y = rowTop(chosen);
+            yScroll = Math.max(0, Math.min(limit, Math.min(y, Math.max(yScroll, rowTop(chosen + 1) - viewport()))));
             reveal = false;
         }
         canvas.save();
         canvas.clipRect(0, 26*d, getWidth(), getHeight() - 4*d);
-        float top = 29*d - yScroll;
-        for (int i = 0; i <= lanes; i++) {
-            float bottom = top + rowSize(rows[i]);
-            if (bottom >= 26*d && top < getHeight()) {
-                if (rows[i] == MAIN) drawMain(canvas, top, bottom - 4*d);
-                else drawRow(canvas, rows[i], top, bottom - 4*d);
-            }
-            top = bottom;
+        float start = 29*d - yScroll;
+        for (int i = rowAt(26*d); i < rows.size(); i++) {
+            float top = start + rowTop(i);
+            if (top >= getHeight()) break;
+            float bottom = start + rowTop(i + 1) - 4*d;
+            if (i == mainRow) drawMain(canvas, top, bottom);
+            else drawRow(canvas, i, top, bottom);
         }
         if (limit > 0) {
-            float ratio = viewport() / (limit + viewport());
-            float y = 29*d + yScroll * ratio;
+            float thumb = Math.max(16*d, viewport() * viewport() / (limit + viewport()));
+            float y = 29*d + yScroll / limit * (viewport() - thumb);
             paint.setColor(0x995d656f);
-            canvas.drawRoundRect(getWidth() - 4*d, y, getWidth() - d, y + viewport() * ratio, d, d, paint);
+            canvas.drawRoundRect(getWidth() - 4*d, y, getWidth() - d, y + thumb, d, d, paint);
         }
         canvas.restore();
         float pos = x(cursor);
@@ -232,35 +240,43 @@ final class Timeline extends View {
     }
 
     private float viewport() { return Math.max(1, getHeight() - 32*d); }
-    private float rowHeight() { return Math.max(32*d, viewport() / (lanes + 1.3f)); }
-    private float rowSize(int lane) { return rowHeight() * (lane == MAIN ? 1.3f : 1); }
+    private float rowHeight() { return Math.max(32*d, viewport() / (rows.size() + .3f)); }
+    private float rowTop(int i) { return rowHeight() * (i > mainRow ? i + .3f : i); }
     private float scrollLimit() {
-        float max = (lanes + 1.3f) * rowHeight() - viewport();
+        float max = rowTop(rows.size()) - viewport();
         return max < 1 ? 0 : max;
     }
 
     private int rowAt(float y) {
-        float pos = y - 29*d + yScroll;
-        for (int i = 0; i <= lanes; i++) {
-            pos -= rowSize(rows[i]);
-            if (pos < 0) return rows[i];
-        }
-        return MAIN;
+        float pos = Math.max(0, y - 29*d + yScroll) / rowHeight();
+        return pos < mainRow ? (int) pos : Math.max(mainRow, (int) (pos - .3f));
     }
 
-    private void drawRow(Canvas canvas, int lane, float top, float bottom) {
+    private int firstVisible(List<Integer> row, long time) {
+        int lo = 0, hi = row.size();
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (project.layers.get(row.get(mid)).end() < time) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    private void drawRow(Canvas canvas, int line, float top, float bottom) {
         paint.setColor(PANEL);
         canvas.drawRoundRect(8*d, top, getWidth() - 8*d, bottom, 5*d, 5*d, paint);
-        for (int i = 0; i < project.layers.size(); i++) {
+        List<Integer> row = rows.get(line);
+        for (int j = firstVisible(row, at(0)); j < row.size(); j++) {
+            int i = row.get(j);
             Project.Layer l = project.layers.get(i);
-            if (l.lane != lane || l.start >= duration) continue;
+            if (l.start >= duration || x(l.start) > getWidth()) break;
             long end = Math.min(duration, l.end());
             float a = x(l.start), b = x(end);
-            if (a > getWidth() || b < 0) continue;
+            if (b < 0) continue;
             float width = Math.max(2*d, b - a - 2*d);
             float r = Math.min(width / 4, 5*d);
             boolean active = i == layerIndex;
-            int color = COLORS[l.kind()];
+            int color = COLORS[l.kind];
             box.set(a + d, top, a + d + width, bottom);
             path.rewind();
             path.addRoundRect(box, r, r, Path.Direction.CW);
@@ -269,14 +285,14 @@ final class Timeline extends View {
             paint.setColor(CONTROL);
             canvas.drawRect(box, paint);
             if (!l.hidden) {
-                if (l.kind() == Project.VIDEO) frames(canvas, l.clip, end - l.start, a, width, top, bottom);
-                else drawItem(canvas, l, a, b, top, bottom, color);
+                if (l.kind == Project.VIDEO) frames(canvas, l.clip, end - l.start, a, width, top, bottom);
+                else drawItem(canvas, l, a, b, top, bottom, color, badges[line]);
             }
             canvas.drawColor(l.hidden ? 0x99101113 : 0x33000000);
             paint.setColor(active ? ACCENT : color);
             canvas.drawRect(a, bottom - 2*d, b, bottom, paint);
             if (width > 25*d) {
-                String badge = l.hidden ? (l.kind() == Project.SOUND ? "Sessiz" : "Gizli") : l.badge();
+                String badge = l.hidden ? (l.kind == Project.SOUND ? "Sessiz" : "Gizli") : badges[line];
                 paint.setTextSize(10*d);
                 float left = Math.max(0, a) + 5*d;
                 float center = (top + bottom) / 2;
@@ -297,11 +313,12 @@ final class Timeline extends View {
         }
     }
 
-    private void drawItem(Canvas canvas, Project.Layer l, float a, float b, float top, float bottom, int color) {
+    private void drawItem(Canvas canvas, Project.Layer l, float a, float b, float top, float bottom, int color, String badge) {
         paint.setColor((color & 0xffffff) | 0x39000000);
         canvas.drawRect(a, top, b, bottom, paint);
-        float x = Math.max(a, 0) + 32*d;
-        if (l.kind() == Project.PHOTO) {
+        paint.setTextSize(10*d);
+        float x = Math.max(a, 0) + Math.max(32*d, paint.measureText(badge) + 18*d);
+        if (l.kind == Project.PHOTO) {
             Bitmap image = thumbnails.get(l.clip.uri, -1, 132, redraw);
             if (image != null) {
                 float h = bottom - top - 6*d;
@@ -312,7 +329,7 @@ final class Timeline extends View {
                 x += w + 5*d;
             }
         }
-        if (l.kind() == Project.SOUND) {
+        if (l.kind == Project.SOUND) {
             float level = (bottom - top - 5*d) * l.clip.volume / 100f;
             long max = (Math.min(l.end(), duration) - l.start) / 2;
             float start = (float) (scale() * Math.min(l.clip.fadeIn, max));
@@ -345,15 +362,18 @@ final class Timeline extends View {
     }
 
     private int hitLayer(float x, float y) {
-        if (lanes == 0 || y < 26*d) return -1;
-        int lane = rowAt(y);
-        if (lane < 0) return -1;
-        int index = project.layerAt(lane, at(x));
-        if (index >= 0) return index;
+        if (rows.size() == 1 || y < 26*d) return -1;
+        int line = rowAt(y);
+        if (line == mainRow || line >= rows.size()) return -1;
+        List<Integer> row = rows.get(line);
+        long time = at(x);
+        int index = -1;
         float near = 9*d;
-        for (int i = 0; i < project.layers.size(); i++) {
+        for (int j = firstVisible(row, at(x - near)); j < row.size(); j++) {
+            int i = row.get(j);
             Project.Layer l = project.layers.get(i);
-            if (l.lane != lane || l.start >= duration) continue;
+            if (l.start >= duration || x(l.start) > x + near) break;
+            if (l.contains(time)) return i;
             float dist = Math.min(Math.abs(x - x(l.start)), Math.abs(x - x(l.end())));
             if (dist < near) {
                 index = i;
@@ -455,11 +475,43 @@ final class Timeline extends View {
         } else if (initialY >= 26*d) listener.selectLayer(-1);
     }
 
+    @Override public void computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            yScroll = scroller.getCurrY();
+            postInvalidateOnAnimation();
+        }
+    }
+
+    private void finishScroll(boolean fling) {
+        if (velocity == null) return;
+        if (fling && vertical && !scaled) {
+            ViewConfiguration config = ViewConfiguration.get(getContext());
+            velocity.computeCurrentVelocity(1000, config.getScaledMaximumFlingVelocity());
+            int speed = Math.round(-velocity.getYVelocity());
+            if (Math.abs(speed) >= config.getScaledMinimumFlingVelocity()) {
+                scroller.fling(0, Math.round(yScroll), 0, speed, 0, 0, 0, Math.round(scrollLimit()));
+                postInvalidateOnAnimation();
+            }
+        }
+        velocity.recycle();
+        velocity = null;
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        scroller.forceFinished(true);
+        finishScroll(false);
+        super.onDetachedFromWindow();
+    }
+
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (project == null || !isEnabled()) return false;
         pinch.onTouchEvent(e);
+        if (velocity != null) velocity.addMovement(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                finishScroll(false);
+                boolean stopping = !scroller.isFinished();
+                scroller.forceFinished(true);
                 getParent().requestDisallowInterceptTouchEvent(true);
                 initialOffset = offset;
                 initialX = e.getX();
@@ -471,9 +523,13 @@ final class Timeline extends View {
                 initialY = e.getY();
                 initialScroll = yScroll;
                 touchedLayer = hitLayer(initialX, initialY);
-                vertical = false;
                 pendingTouch = scrollLimit() > 0 && initialY >= 26*d;
-                if (!pendingTouch) touchRow();
+                vertical = stopping && pendingTouch;
+                if (pendingTouch) {
+                    velocity = VelocityTracker.obtain();
+                    velocity.addMovement(e);
+                    if (vertical) pendingTouch = false;
+                } else touchRow();
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (scaled || e.getPointerCount() != 1) break;
@@ -505,6 +561,7 @@ final class Timeline extends View {
                 moving = false;
                 break;
             case MotionEvent.ACTION_UP:
+                finishScroll(true);
                 if (moving) listener.endLayerGesture(false);
                 if (pendingTouch && !scaled) touchRow();
                 if (!scaled && !vertical && touchedLayer < 0 && (!pan || Math.abs(initialX - e.getX()) < 5*d)) {
@@ -514,6 +571,7 @@ final class Timeline extends View {
                 listener.onScrubEnd();
                 break;
             case MotionEvent.ACTION_CANCEL:
+                finishScroll(false);
                 if (moving) listener.endLayerGesture(true);
                 listener.onScrubEnd();
                 break;

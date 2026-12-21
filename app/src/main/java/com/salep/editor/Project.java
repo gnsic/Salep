@@ -1,16 +1,18 @@
 package com.salep.editor;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 /** Source times and timeline times are milliseconds. Edits never modify the input files. */
 final class Project {
-    // Each pair of rows shares a media type. The first pair keeps the 1.2 draft format.
-    static final int VIDEO = 0, PHOTO = 1, TEXT = 2, SOUND = 3, LANES = 8;
-    static final String[] BADGES = {"V2", "V3", "G1", "G2", "M1", "M2", "S1", "S2"};
+    static final int VIDEO = 0, PHOTO = 1, TEXT = 2, SOUND = 3;
+    private static final String[] PREFIX = {"V", "G", "M", "S"};
     static final long MIN_CLIP = 100;
     static final String[] RATIOS = {"Özgün", "16:9", "9:16", "1:1", "4:5"};
     private static final double[] ASPECTS = {0, 16d / 9, 9d / 16, 1, 4d / 5};
@@ -53,15 +55,32 @@ final class Project {
     static final class Layer {
         Clip clip;
         long start;
-        int lane;
+        int kind = -1, lane;
         int x = 94, y = 7, size = 38, opacity = 100;
         boolean hidden;
         int color;
         boolean box = true;
 
-        int kind() { return lane / 2; }
-        boolean still() { return kind() == PHOTO || kind() == TEXT; }
-        String badge() { return BADGES[lane]; }
+        boolean still() { return kind == PHOTO || kind == TEXT; }
+        boolean sameRow(Layer other) { return kind == other.kind && lane == other.lane; }
+        String badge() { return PREFIX[kind] + (lane + (kind == VIDEO ? 2 : 1)); }
+
+        void resetPlacement() {
+            size = kind == TEXT ? 7 : 38;
+            opacity = 100;
+            if (kind == TEXT) {
+                x = 50;
+                // Alternate between the bottom and top, leaving previous captions readable.
+                int inset = 6 + (lane / 2 % 4) * 14;
+                y = lane % 2 == 0 ? 100 - inset : inset;
+            } else {
+                // Use opposite corners before stacking more insets towards the centre.
+                int inset = 6 + (lane / 4 % 5) * 9;
+                boolean right = (lane % 4 == 0 || lane % 4 == 3) == (kind == VIDEO);
+                x = right ? 100 - inset : inset;
+                y = lane % 2 == 0 ? inset + 1 : 99 - inset;
+            }
+        }
 
         Title title() {
             Title t = new Title();
@@ -90,6 +109,7 @@ final class Project {
             Layer l = new Layer();
             l.clip = clip.copy();
             l.start = start;
+            l.kind = kind;
             l.lane = lane;
             l.x = x;
             l.y = y;
@@ -229,36 +249,51 @@ final class Project {
     int currentIndex() { return indexAt(cursor); }
     Clip current() { return clips.get(currentIndex()); }
 
-    int occupied() {
-        int mask = 0;
-        for (Layer l : layers) mask |= 1 << l.lane;
-        return mask;
+    // In 1.2 and 1.3 the media type was encoded in the global row number.
+    void upgradeLayers() {
+        for (Layer l : layers) {
+            if (l.kind == -1) {
+                l.kind = l.lane / 2;
+                l.lane %= 2;
+            }
+            if (l.kind < VIDEO || l.kind > SOUND || l.lane < 0 || l.lane > layers.size()) {
+                throw new IllegalArgumentException("Geçersiz katman satırı");
+            }
+        }
     }
 
-    int laneCount() { return Integer.bitCount(occupied()); }
-
-    boolean full(int kind) {
-        int lane = 2 * kind;
-        return cursor <= duration() - MIN_CLIP && layerAt(lane, cursor) >= 0 && layerAt(lane + 1, cursor) >= 0;
+    int laneCount(int kind) {
+        int count = 0;
+        for (Layer l : layers) if (l.kind == kind) count = Math.max(count, l.lane + 1);
+        return count;
     }
 
-    int layerAt(int lane, long time) {
+    int laneCount() {
+        return laneCount(VIDEO) + laneCount(PHOTO) + laneCount(TEXT) + laneCount(SOUND);
+    }
+
+    /** Group once per edit, so scrolling only needs to visit visible rows. */
+    List<List<Integer>> rows(int kind) {
+        List<List<Integer>> rows = new ArrayList<>();
         for (int i = 0; i < layers.size(); i++) {
             Layer l = layers.get(i);
-            if (l.lane == lane && l.contains(time)) return i;
+            if (l.kind != kind) continue;
+            while (rows.size() <= l.lane) rows.add(new ArrayList<>());
+            rows.get(l.lane).add(i);
         }
-        return -1;
+        Comparator<Integer> byTime = Comparator.comparingLong(i -> layers.get(i).start);
+        for (List<Integer> row : rows) if (row.size() > 1) row.sort(byTime);
+        return rows;
     }
 
-    long nextStart(int lane, long time) {
+    private long nextStart(Layer layer) {
         long next = Long.MAX_VALUE;
         for (Layer l : layers) {
-            if (l.lane == lane && l.start > time) next = Math.min(next, l.start);
+            if (l.sameRow(layer) && l.start > layer.start) next = Math.min(next, l.start);
         }
         return next;
     }
 
-    /** Share a decoder between consecutive clips in a lane. Never overwrite another clip. */
     int addLayer(Clip source) { return addLayer(source, VIDEO); }
 
     int addText(String value) {
@@ -314,33 +349,17 @@ final class Project {
         long length = Math.min(source.out - source.in, duration);
         if (length < MIN_CLIP) return -1;
         long at = cursor > duration - MIN_CLIP ? duration - length : cursor;
-        int lane = -1;
-        long best = 0;
-        for (int i = kind * 2; i < kind * 2 + 2; i++) {
-            if (layerAt(i, at) >= 0) continue;
-            long room = Math.min(duration, nextStart(i, at)) - at;
-            if (room > best) {
-                best = room;
-                lane = i;
-            }
-            if (best >= length) break;
+        // Reuse a row only when the entire visible interval fits between its neighbours.
+        long end = Math.min(duration, at + length);
+        BitSet busy = new BitSet();
+        for (Layer other : layers) {
+            if (other.kind == kind && other.start < end && other.end() > at) busy.set(other.lane);
         }
-        if (best < MIN_CLIP) return -1;
         Layer l = new Layer();
         l.start = at;
-        l.lane = lane;
-        int other = layerAt(lane ^ 1, at);
-        if (other >= 0) {
-            Layer visible = layers.get(other);
-            l.x = visible.x > 50 ? 6 : 94;
-            l.y = visible.y > 50 ? 7 : 93;
-        } else if (kind == PHOTO) { l.x = 6; l.y = 7; }
-        else if (lane == 1) { l.x = 6; l.y = 93; }
-        if (kind == TEXT) {
-            l.x = 50;
-            l.y = other < 0 || layers.get(other).y <= 50 ? 90 : 10;
-            l.size = 7;
-        }
+        l.kind = kind;
+        l.lane = busy.nextClearBit(0);
+        l.resetPlacement();
         Clip c = l.clip = new Clip();
         c.name = source.name;
         c.uri = source.uri;
@@ -348,7 +367,7 @@ final class Project {
         c.height = source.height;
         c.duration = source.duration;
         c.in = source.in;
-        c.out = c.in + Math.min(best, length);
+        c.out = c.in + (end - at);
         c.volume = kind == SOUND ? source.volume : 0;
         c.fps = source.fps;
         c.hasAudio = source.hasAudio;
@@ -360,14 +379,14 @@ final class Project {
     long earliest(Layer layer) {
         long min = 0;
         for (Layer l : layers) {
-            if (l.lane == layer.lane && l.start < layer.start) min = Math.max(min, l.end());
+            if (l.sameRow(layer) && l.start < layer.start) min = Math.max(min, l.end());
         }
         return min;
     }
 
     long latest(Layer l) {
         return Math.max(earliest(l), Math.min(duration() - MIN_CLIP,
-                nextStart(l.lane, l.start) - (l.end() - l.start)));
+                nextStart(l) - (l.end() - l.start)));
     }
 
     void moveLayer(Layer layer, long ms) {
@@ -393,19 +412,39 @@ final class Project {
         return layers.size() - 1;
     }
 
-    void removeLayer(int index) {
-        int lane = layers.remove(index).lane;
-        if ((lane & 1) != 0) return;
-        for (Layer l : layers) if (l.lane == lane) return;
-        for (Layer l : layers) if (l.lane == lane + 1) l.lane = lane;
+    boolean sharesRow(Layer layer) {
+        for (Layer l : layers) if (l != layer && l.sameRow(layer)) return true;
+        return false;
     }
 
-    void swapRows(int kind) {
-        for (Layer l : layers) if (l.kind() == kind) l.lane ^= 1;
+    void separateLayer(int index) {
+        Layer layer = layers.get(index);
+        if (sharesRow(layer)) layer.lane = laneCount(layer.kind);
+    }
+
+    void removeLayer(int index) {
+        Layer removed = layers.remove(index);
+        if (sharesRow(removed)) return;
+        for (Layer l : layers) {
+            if (l.kind == removed.kind && l.lane > removed.lane) l.lane--;
+        }
+    }
+
+    /** Move the whole row. Sequential pieces stay together and other media keep their order. */
+    void moveRow(int index, int to) {
+        Layer selected = layers.get(index);
+        int from = selected.lane;
+        if (from == to || to < 0 || to >= laneCount(selected.kind)) return;
+        for (Layer l : layers) {
+            if (l.kind != selected.kind) continue;
+            if (l.lane == from) l.lane = to;
+            else if (from < l.lane && l.lane <= to) l.lane--;
+            else if (to <= l.lane && l.lane < from) l.lane++;
+        }
     }
 
     long room(Layer l) {
-        return Math.max(0, Math.min(duration(), nextStart(l.lane, l.start)) - l.start);
+        return Math.max(0, Math.min(duration(), nextStart(l)) - l.start);
     }
 
     void resizeStill(Layer layer, long length) {

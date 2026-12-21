@@ -197,6 +197,7 @@ final class Preview extends Ui implements Player.Listener {
             editor.position(0);
             player.seekTo(0);
         }
+        if (layers != null) layers.prepareAudio();
         player.play();
     }
 

@@ -6,6 +6,8 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.SparseArray;
+import android.util.SparseIntArray;
 import android.view.MotionEvent;
 import android.view.TextureView;
 import android.view.ViewConfiguration;
@@ -16,18 +18,20 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
-
-import java.util.Arrays;
 
 /** Decode only active media rows. Still images and text are drawn above the native video surfaces. */
 final class LayerPreview extends FrameLayout {
     private final Editor editor;
-    private final int[] active = new int[Project.LANES];
+    private final SparseIntArray[] active = {
+            new SparseIntArray(), new SparseIntArray(), new SparseIntArray(), new SparseIntArray()
+    };
+    private final SparseArray<Slot> videos = new SparseArray<>(), sounds = new SparseArray<>();
+    private final SparseArray<Graphic> photos = new SparseArray<>(), texts = new SparseArray<>();
     private final Runnable ready = this::invalidate;
-    private boolean wasPlaying;
-    private final Slot[] slots = new Slot[Project.LANES];
-    private final Graphic[] graphics = new Graphic[Project.LANES];
+    private long validFrom, validTo;
+    private Project playingProject;
     private final Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Rect target = new Rect();
     private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -46,82 +50,115 @@ final class LayerPreview extends FrameLayout {
         border.setColor(Ui.ACCENT);
     }
 
-    void sync(boolean playing) {
+    void sync(boolean playing) { sync(playing, false); }
+
+    void prepareAudio() { sync(false, true); }
+
+    private void sync(boolean playing, boolean prepareAudio) {
         Project p = editor.display();
         long duration = p.duration();
         long at = Math.min(p.cursor, duration - 1);
-        // Scan once, including a short pre-roll for the next decoder or photo in a gap.
-        Arrays.fill(active, -1);
+        if (playing && p == playingProject && at >= validFrom && at < validTo) {
+            // Between edit boundaries only moving media and fades need clock updates.
+            updatePlayers(videos, p, at, duration, true);
+            updatePlayers(sounds, p, at, duration, true);
+            return;
+        }
+        playingProject = playing ? p : null;
+        validFrom = at;
+        validTo = duration;
+        for (SparseIntArray rows : active) rows.clear();
         for (int i = 0; i < p.layers.size(); i++) {
             Project.Layer l = p.layers.get(i);
             if (l.hidden || l.start >= duration || at >= l.end()
-                    || (l.kind() == Project.SOUND && l.clip.volume == 0)) continue;
-            if (at < l.start && (!playing || l.start - at > 300)) continue;
-            int previous = active[l.lane];
-            if (previous < 0 || l.start < p.layers.get(previous).start) active[l.lane] = i;
-        }
-        boolean redraw = !playing || !wasPlaying;
-        wasPlaying = playing;
-        for (int lane = 0; lane < slots.length; lane++) {
-            int index = active[lane];
-            Project.Layer l = index < 0 ? null : p.layers.get(index);
-            if (lane >= Project.PHOTO * 2 && lane < Project.SOUND * 2) {
-                if (l != null && at < l.start && l.kind() == Project.PHOTO) {
-                    editor.host.thumbnails.get(l.clip.uri, -1, imageSize(), ready);
+                    || (l.kind == Project.SOUND && l.clip.volume == 0)) continue;
+            // Scrubbing needs pictures only. Reuse prepared sounds but don't open new decoders.
+            if (l.kind == Project.SOUND && !playing && !prepareAudio) {
+                Slot slot = sounds.get(l.lane);
+                if (slot == null || !l.clip.uri.equals(slot.uri)) continue;
+            }
+            if (at < l.start) {
+                if (!playing) continue;
+                long warm = l.start - (l.kind == Project.TEXT ? 0 : 300);
+                validTo = Math.min(validTo, at < warm ? warm : l.start);
+                if (at < warm) continue;
+                if (l.kind == Project.PHOTO) {
+                    editor.host.thumbnails.get(l.clip.uri, -1, imageSize(l), ready);
+                    continue;
                 }
-                if (l == null || at < l.start) {
-                    redraw |= graphics[lane] != null;
-                    graphics[lane] = null;
-                } else if (!playing || graphics[lane] == null || graphics[lane].index != index) {
-                    if (graphics[lane] == null) graphics[lane] = new Graphic();
-                    graphics[lane].set(index, l);
-                    redraw = true;
-                }
-                continue;
-            }
-            boolean soundOnly = lane >= Project.SOUND * 2;
-            if (l == null) {
-                if (slots[lane] != null) slots[lane].idle();
-                continue;
-            }
-            if (slots[lane] == null) {
-                slots[lane] = new Slot(soundOnly);
-                if (!soundOnly) addView(slots[lane].video, lane == 0 ? 0 : getChildCount(), new LayoutParams(1, 1));
-            }
-            slots[lane].set(index, l, at, duration, playing);
+            } else validTo = Math.min(validTo, l.end());
+            SparseIntArray rows = active[l.kind];
+            int previous = rows.get(l.lane, -1);
+            if (previous < 0 || l.start < p.layers.get(previous).start) rows.put(l.lane, i);
         }
-        if (redraw) invalidate();
+        syncGraphics(photos, active[Project.PHOTO], p);
+        syncGraphics(texts, active[Project.TEXT], p);
+        syncPlayers(videos, active[Project.VIDEO], false);
+        syncPlayers(sounds, active[Project.SOUND], true);
+        updatePlayers(videos, p, at, duration, playing);
+        updatePlayers(sounds, p, at, duration, playing);
+        invalidate();
     }
 
-    private int imageSize() { return Math.max(getWidth(), getHeight()) <= 512 ? 512 : 960; }
+    private void syncGraphics(SparseArray<Graphic> graphics, SparseIntArray rows, Project p) {
+        for (int i = graphics.size() - 1; i >= 0; i--) {
+            if (rows.indexOfKey(graphics.keyAt(i)) < 0) graphics.removeAt(i);
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            int lane = rows.keyAt(i), index = rows.valueAt(i);
+            Graphic graphic = graphics.get(lane);
+            if (graphic == null) {
+                graphic = new Graphic();
+                graphics.put(lane, graphic);
+            }
+            graphic.set(index, p.layers.get(index));
+        }
+    }
+
+    private void syncPlayers(SparseArray<Slot> slots, SparseIntArray rows, boolean sound) {
+        for (int i = slots.size() - 1; i >= 0; i--) {
+            if (rows.indexOfKey(slots.keyAt(i)) >= 0) continue;
+            slots.valueAt(i).release();
+            slots.removeAt(i);
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            int lane = rows.keyAt(i);
+            if (slots.get(lane) != null) continue;
+            Slot slot = new Slot(sound);
+            slots.put(lane, slot);
+            if (slot.video != null) addView(slot.video, i, new LayoutParams(1, 1));
+        }
+    }
+
+    private void updatePlayers(SparseArray<Slot> slots, Project p, long at, long duration, boolean playing) {
+        SparseIntArray rows = active[slots == videos ? Project.VIDEO : Project.SOUND];
+        for (int i = 0; i < slots.size(); i++) {
+            int index = rows.valueAt(i);
+            slots.valueAt(i).set(index, p.layers.get(index), at, duration, playing);
+        }
+    }
+
+    private int imageSize(Project.Layer layer) {
+        int edge = Math.max(getWidth(), getHeight()) * layer.size / 100;
+        return edge <= 192 ? 192 : edge <= 384 ? 384 : edge <= 640 ? 640 : 960;
+    }
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-        for (Slot slot : slots) if (slot != null && slot.layer != null) slot.place();
-        if (Math.max(oldWidth, oldHeight) <= 512 && imageSize() == 960) {
-            for (Graphic g : graphics) if (g != null && g.layer.kind() == Project.PHOTO) g.image = null;
-        }
+        for (int i = 0; i < videos.size(); i++) videos.valueAt(i).place();
     }
 
     void pause() {
-        wasPlaying = false;
-        for (Slot slot : slots) {
-            if (slot == null || !slot.player.getPlayWhenReady()) continue;
-            slot.player.pause();
-            if (slot.video != null && slot.shown && Math.abs(slot.player.getCurrentPosition() - slot.lastTarget) > 25) {
-                slot.player.seekTo(slot.lastTarget);
-            }
-        }
+        playingProject = null;
+        for (int i = 0; i < videos.size(); i++) videos.valueAt(i).pause();
+        for (int i = 0; i < sounds.size(); i++) sounds.valueAt(i).pause();
         invalidate();
     }
 
     void release() {
-        for (int i = 0; i < slots.length; i++) {
-            if (slots[i] == null) continue;
-            slots[i].player.removeListener(slots[i]);
-            slots[i].player.release();
-            slots[i] = null;
-        }
-        removeAllViews();
+        for (int i = 0; i < videos.size(); i++) videos.valueAt(i).release();
+        for (int i = 0; i < sounds.size(); i++) sounds.valueAt(i).release();
+        videos.clear();
+        sounds.clear();
     }
 
     private final class Graphic {
@@ -136,7 +173,7 @@ final class LayerPreview extends FrameLayout {
         void set(int id, Project.Layer next) {
             index = id;
             layer = next;
-            String source = next.kind() == Project.TEXT ? next.clip.name : next.clip.uri;
+            String source = next.kind == Project.TEXT ? next.clip.name : next.clip.uri;
             if (!source.equals(key)) {
                 key = source;
                 image = null;
@@ -146,7 +183,7 @@ final class LayerPreview extends FrameLayout {
         void draw(Canvas canvas) {
             int w = getWidth(), h = getHeight();
             if (w < 1 || h < 1) return;
-            if (layer.kind() == Project.TEXT) {
+            if (layer.kind == Project.TEXT) {
                 if (image == null || width != w || height != h || size != layer.size
                         || color != layer.color || box != layer.box) {
                     size = layer.size;
@@ -159,7 +196,14 @@ final class LayerPreview extends FrameLayout {
                 layer.place(w, h, image.getWidth(), image.getHeight(), rect);
             } else {
                 layer.bounds(w, h, rect);
-                if (image == null) image = editor.host.thumbnails.get(key, -1, imageSize(), ready);
+                int pixels = imageSize(layer);
+                if (image == null || pixels != size) {
+                    Bitmap scaled = editor.host.thumbnails.get(key, -1, pixels, ready);
+                    if (scaled != null) {
+                        size = pixels;
+                        image = scaled;
+                    }
+                }
                 if (image == null) return;
             }
             brush.setAlpha(Math.round(255 * layer.opacity / 100f));
@@ -170,16 +214,20 @@ final class LayerPreview extends FrameLayout {
 
     private int[] rectangle(int index) {
         if (index < 0 || index >= editor.display().layers.size()) return null;
-        int lane = editor.display().layers.get(index).lane;
-        Graphic graphic = graphics[lane];
-        if (graphic != null && graphic.index == index) return graphic.rect;
-        Slot slot = slots[lane];
+        Project.Layer l = editor.display().layers.get(index);
+        if (l.still()) {
+            Graphic g = (l.kind == Project.TEXT ? texts : photos).get(l.lane);
+            return g != null && g.index == index ? g.rect : null;
+        }
+        if (l.kind != Project.VIDEO) return null;
+        Slot slot = videos.get(l.lane);
         return slot != null && slot.video != null && slot.shown && slot.index == index ? slot.rect : null;
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
-        for (Graphic graphic : graphics) if (graphic != null) graphic.draw(canvas);
+        for (int i = 0; i < photos.size(); i++) photos.valueAt(i).draw(canvas);
+        for (int i = 0; i < texts.size(); i++) texts.valueAt(i).draw(canvas);
         if (!editor.canPlaceLayer() || editor.preview.playing()) return;
         int[] r = rectangle(editor.selectedLayer);
         if (r == null) return;
@@ -189,11 +237,14 @@ final class LayerPreview extends FrameLayout {
     }
 
     private int hit(float x, float y) {
-        for (int lane = Project.SOUND * 2 - 1; lane >= 0; lane--) {
-            int index = graphics[lane] != null ? graphics[lane].index : slots[lane] == null ? -1 : slots[lane].index;
-            if (index < 0 || !editor.canTouchLayer(index)) continue;
-            int[] r = rectangle(index);
-            if (r != null && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return index;
+        for (int kind = Project.TEXT; kind >= Project.VIDEO; kind--) {
+            SparseIntArray rows = active[kind];
+            for (int i = rows.size() - 1; i >= 0; i--) {
+                int index = rows.valueAt(i);
+                if (!editor.canTouchLayer(index)) continue;
+                int[] r = rectangle(index);
+                if (r != null && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return index;
+            }
         }
         return -1;
     }
@@ -230,7 +281,7 @@ final class LayerPreview extends FrameLayout {
                     dragging = true;
                 }
                 if (pinch > 0 && e.getPointerCount() >= 2) {
-                    boolean text = l.kind() == Project.TEXT;
+                    boolean text = l.kind == Project.TEXT;
                     l.size = (int) Project.clamp(Math.round(initialSize * distance(e) / pinch),
                             text ? 3 : 5, text ? 16 : 100);
                 } else if (pinch == 0) {
@@ -264,7 +315,9 @@ final class LayerPreview extends FrameLayout {
             DefaultLoadControl buffer = new DefaultLoadControl.Builder()
                     .setBufferDurationsMs(1000, 3000, 150, 400)
                     .setTargetBufferBytes((soundOnly ? 1 : 8) * 1024 * 1024).build();
-            player = new ExoPlayer.Builder(getContext()).setLoadControl(buffer).build();
+            player = new ExoPlayer.Builder(getContext(),
+                    new DefaultRenderersFactory(getContext()).setEnableDecoderFallback(true))
+                    .setLoadControl(buffer).build();
             if (soundOnly) {
                 player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build());
@@ -338,16 +391,18 @@ final class LayerPreview extends FrameLayout {
             if (video != null && (!playing || switched || wasShown != shown)) place();
         }
 
-        void idle() {
-            if (layer == null) return;
-            layer = null;
-            uri = null;
-            index = -1;
-            shown = rendered = false;
-            if (video != null) video.setAlpha(0);
+        void pause() {
+            if (!player.getPlayWhenReady()) return;
             player.pause();
-            player.stop();
-            player.clearMediaItems();
+            if (shown && video != null && Math.abs(player.getCurrentPosition() - lastTarget) > 25) {
+                player.seekTo(lastTarget);
+            }
+        }
+
+        void release() {
+            player.removeListener(this);
+            player.release();
+            if (video != null) removeView(video);
         }
 
         @Override public void onRenderedFirstFrame() {

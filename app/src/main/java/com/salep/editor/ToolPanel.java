@@ -110,7 +110,7 @@ final class ToolPanel extends Ui {
             case LAYER_LAYOUT -> layerLayout();
             case LAYER_TIME -> layerTime();
             case LAYER_AUDIO -> {
-                if (layer.kind() == Project.SOUND) audio();
+                if (layer.kind == Project.SOUND) audio();
                 else layerAudio();
             }
             case LAYER_DURATION -> duration();
@@ -130,7 +130,7 @@ final class ToolPanel extends Ui {
                 layer.start + Math.min(clip.localAt(source), clip.length() - 1));
     }
     private long frame() {
-        if (layer != null && layer.kind() == Project.SOUND && type == LAYER_TRIM) return 10;
+        if (layer != null && layer.kind == Project.SOUND && type == LAYER_TRIM) return 10;
         float rate = layer != null && (type == LAYER_TIME || layer.still()) ? draft.current().fps : clip.fps;
         return Math.max(1, Math.round(1000 / Math.max(1, rate)));
     }
@@ -185,12 +185,7 @@ final class ToolPanel extends Ui {
                 selected.to = clip.out;
             }
             case TRANSITION -> draft.transition(cut, 0);
-            case LAYER_LAYOUT -> {
-                layer.x = layer.kind() == Project.TEXT ? 50 : layer.lane == 0 ? 94 : 6;
-                layer.y = layer.kind() == Project.TEXT ? 90 : (layer.lane & 1) == 0 ? 7 : 93;
-                layer.size = layer.kind() == Project.TEXT ? 7 : 38;
-                layer.opacity = 100;
-            }
+            case LAYER_LAYOUT -> layer.resetPlacement();
             case LAYER_TIME -> draft.moveLayer(layer, draft.earliest(layer));
             case LAYER_TEXT -> {
                 layer.color = 0;
@@ -199,7 +194,7 @@ final class ToolPanel extends Ui {
             }
             case LAYER_DURATION -> draft.resizeStill(layer, 3000);
             case LAYER_AUDIO -> {
-                clip.volume = layer.kind() == Project.SOUND ? 70 : 0;
+                clip.volume = layer.kind == Project.SOUND ? 70 : 0;
                 clip.fadeIn = clip.fadeOut = 0;
             }
             case LAYER_TRIM -> {
@@ -244,7 +239,7 @@ final class ToolPanel extends Ui {
         final long low, high;
         final RangeStrip strip;
         final TextView start, end, length;
-        final boolean sound = layer != null && layer.kind() == Project.SOUND;
+        final boolean sound = layer != null && layer.kind == Project.SOUND;
         final SeekBar offset;
 
         Range(Project.Title title) {
@@ -365,7 +360,7 @@ final class ToolPanel extends Ui {
                     modified();
                 }), MATCH, 42);
         space(body, 6);
-        boolean isText = layer.kind() == Project.TEXT;
+        boolean isText = layer.kind == Project.TEXT;
         sizeBar = slider("Boyut", isText ? 3 : 5, isText ? 16 : 100, layer.size, n -> "%" + n, n -> layer.size = n);
         slider("Opaklık", 1, 100, layer.opacity, n -> "%" + n, n -> layer.opacity = n);
     }
@@ -769,7 +764,7 @@ final class ToolPanel extends Ui {
         }
         int id = type == MUSIC ? draft.detachMusic() : draft.detachTitle(index, selected);
         if (id < 0) {
-            editor.host.toast("Süreyi korumak için bu aralıkta boş bir katman gerekiyor.");
+            editor.host.toast("Katmana taşımak için video içinde en az 0,1 saniye gerekiyor.");
             return;
         }
         changed = true;

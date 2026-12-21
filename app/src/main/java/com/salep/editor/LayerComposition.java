@@ -8,10 +8,10 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.OverlaySettings;
 import androidx.media3.common.VideoCompositorSettings;
 import androidx.media3.common.util.Size;
-import androidx.media3.effect.Presentation;
 import androidx.media3.effect.OverlayEffect;
-import androidx.media3.effect.TextureOverlay;
+import androidx.media3.effect.Presentation;
 import androidx.media3.effect.StaticOverlaySettings;
+import androidx.media3.effect.TextureOverlay;
 import androidx.media3.transformer.Composition;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
@@ -19,7 +19,6 @@ import androidx.media3.transformer.Effects;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -29,7 +28,7 @@ final class LayerComposition implements VideoCompositorSettings {
     private static final OverlaySettings CLEAR = new StaticOverlaySettings.Builder().setAlphaScale(0).build();
     private static final OverlaySettings BASE = new StaticOverlaySettings.Builder().build();
     private final Size output;
-    private final List<List<Span>> spans = new ArrayList<>(2);
+    private final List<List<Span>> spans = new ArrayList<>();
 
     private LayerComposition(int width, int height) {
         output = new Size(width, height);
@@ -45,14 +44,14 @@ final class LayerComposition implements VideoCompositorSettings {
         int fps = 1;
         for (Project.Clip c : project.clips) fps = Math.max(fps, Math.round(c.fps * c.speed / 100f));
         for (Project.Layer layer : project.layers) {
-            if (layer.kind() == Project.VIDEO && !layer.hidden && layer.start < duration) {
+            if (layer.kind == Project.VIDEO && !layer.hidden && layer.start < duration) {
                 fps = Math.max(fps, Math.round(layer.clip.fps));
             }
         }
         fps = Math.min(fps, maxFps == 0 ? 60 : maxFps);
-        for (int lane = 1; lane >= 0; lane--) {
-            List<Project.Layer> row = row(project, lane, duration);
-            if (row.isEmpty()) continue;
+        List<List<Project.Layer>> video = rows(project, Project.VIDEO, duration);
+        Collections.reverse(video);
+        for (List<Project.Layer> row : video) {
             boolean audio = false;
             for (Project.Layer layer : row) audio |= layer.clip.hasAudio && layer.clip.volume > 0;
             if (sequences.isEmpty()) {
@@ -96,20 +95,24 @@ final class LayerComposition implements VideoCompositorSettings {
         return layout.spans.isEmpty() ? null : layout;
     }
 
-    private static List<Project.Layer> row(Project p, int lane, long duration) {
-        List<Project.Layer> row = new ArrayList<>();
-        for (Project.Layer l : p.layers) {
-            if (l.lane == lane && !l.hidden && l.start < duration
-                    && (l.kind() != Project.SOUND || l.clip.volume > 0)) row.add(l);
+    private static List<List<Project.Layer>> rows(Project p, int kind, long duration) {
+        List<List<Project.Layer>> result = new ArrayList<>();
+        for (List<Integer> indices : p.rows(kind)) {
+            List<Project.Layer> row = new ArrayList<>(indices.size());
+            for (int i : indices) {
+                Project.Layer l = p.layers.get(i);
+                if (l.start >= duration) break;
+                if (!l.hidden && (kind != Project.SOUND || l.clip.volume > 0)) row.add(l);
+            }
+            if (!row.isEmpty()) result.add(row);
         }
-        row.sort(Comparator.comparingLong(l -> l.start));
-        return row;
+        return result;
     }
 
     static long soundEndUs(Project p) {
         long duration = p.duration();
         for (Project.Layer l : p.layers) {
-            if (l.kind() == Project.SOUND && !l.hidden && l.clip.volume > 0 && l.start < duration) {
+            if (l.kind == Project.SOUND && !l.hidden && l.clip.volume > 0 && l.start < duration) {
                 return duration * 1000L;
             }
         }
@@ -121,9 +124,7 @@ final class LayerComposition implements VideoCompositorSettings {
         // Flush AAC's lookahead (1600 samples plus one 1024-sample block, even at 8 kHz).
         // Only one row needs the extra silence. ContentMuxer trims it at the project end.
         long tailUs = 330_000;
-        for (int lane = Project.SOUND * 2; lane < Project.LANES; lane++) {
-            List<Project.Layer> row = row(p, lane, duration);
-            if (row.isEmpty()) continue;
+        for (List<Project.Layer> row : rows(p, Project.SOUND, duration)) {
             EditedMediaItemSequence.Builder sequence = new EditedMediaItemSequence.Builder(
                     Collections.singleton(C.TRACK_TYPE_AUDIO));
             long previous = 0;
@@ -147,9 +148,9 @@ final class LayerComposition implements VideoCompositorSettings {
     static boolean graphics(Context context, Project p, int[] size, Composition.Builder builder) {
         List<TextureOverlay> overlays = new ArrayList<>();
         long duration = p.duration();
-        for (int lane = Project.PHOTO * 2; lane < Project.SOUND * 2; lane++) {
-            List<Project.Layer> row = row(p, lane, duration);
-            if (!row.isEmpty()) overlays.add(new GraphicOverlay(context, row, size[0], size[1]));
+        for (int kind = Project.PHOTO; kind <= Project.TEXT; kind++) {
+            List<List<Project.Layer>> stack = rows(p, kind, duration);
+            if (!stack.isEmpty()) overlays.add(new GraphicOverlay(context, stack, size[0], size[1]));
         }
         if (overlays.isEmpty()) return false;
         builder.setEffects(new Effects(Collections.emptyList(),

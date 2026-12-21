@@ -453,7 +453,7 @@ final class Editor extends Ui implements Timeline.Listener {
 
     private void insert(Project p, int index) {
         if (index < 0) {
-            host.toast("Bu konumda yer yok. Oynatma çizgisini boş bir aralığa taşı.");
+            host.toast("Katman en az 0,1 saniye sürmeli.");
             return;
         }
         applyLayers(p, index);

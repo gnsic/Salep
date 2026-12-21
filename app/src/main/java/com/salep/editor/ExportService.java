@@ -20,7 +20,10 @@ import android.provider.MediaStore;
 import android.util.Log;
 
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.Clock;
 import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.DefaultAssetLoaderFactory;
+import androidx.media3.transformer.DefaultDecoderFactory;
 import androidx.media3.transformer.DefaultEncoderFactory;
 import androidx.media3.transformer.ExportException;
 import androidx.media3.transformer.ExportResult;
@@ -133,6 +136,9 @@ public final class ExportService extends Service {
             Transformer.Builder builder = new Transformer.Builder(this)
                     .setVideoMimeType(job.hevc ? MimeTypes.VIDEO_H265 : MimeTypes.VIDEO_H264)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .setAssetLoaderFactory(new DefaultAssetLoaderFactory(this,
+                            new DefaultDecoderFactory.Builder(this).setEnableDecoderFallback(true).build(),
+                            Clock.DEFAULT, null))
                     .setUsePlatformDiagnostics(false)
                     .setMuxerFactory(new ContentMuxer.Factory(getContentResolver(),
                             LayerComposition.soundEndUs(job.project)))
@@ -171,7 +177,9 @@ public final class ExportService extends Service {
     private String message(ExportException e) {
         String description;
         if (e.errorCode >= 2000 && e.errorCode < 3000) description = "Kaynak dosyaya erişilemiyor.";
-        else if (e.errorCode >= 3000 && e.errorCode < 4000) description = "Bu cihaz kaynak videoyu çözemiyor.";
+        else if (e.errorCode == ExportException.ERROR_CODE_DECODER_INIT_FAILED && !job.project.layers.isEmpty()) {
+            description = "Cihaz medyayı açamadı. Aynı anda çalışan video veya ses katmanlarını azaltmayı dene.";
+        } else if (e.errorCode >= 3000 && e.errorCode < 4000) description = "Bu cihaz kaynağı çözemiyor.";
         else if (e.errorCode == ExportException.ERROR_CODE_MUXING_FAILED) description = "Video yazılamadı. Boş alanı kontrol et.";
         else description = "Video işlenemedi. Daha düşük çözünürlük veya kare hızı dene.";
         return description + " (" + e.errorCode + ")";

@@ -151,7 +151,7 @@ final class Titles extends BitmapOverlay {
         }
     }
 
-    private static final class Line {
+    static final class Line {
         final Rect area = new Rect();
         final StaticLayout layout;
         final Project.Title title;

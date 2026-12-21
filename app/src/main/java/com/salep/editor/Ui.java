@@ -16,6 +16,8 @@ import android.view.Window;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListAdapter;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -229,6 +231,7 @@ class Ui {
 
     final class Sheet extends Dialog {
         final LinearLayout content = column();
+        final ScrollView scroll = new ScrollView(context);
 
         Sheet(String title) {
             super(context, android.R.style.Theme_Material_Dialog_NoActionBar);
@@ -239,7 +242,6 @@ class Ui {
             w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setDimAmount(.55f);
             w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            ScrollView scroll = new ScrollView(context);
             scroll.setFillViewport(false);
             scroll.setVerticalScrollBarEnabled(false);
             GradientDrawable background = solid(PANEL, 0);
@@ -264,6 +266,19 @@ class Ui {
             decorate(v, resource, color, 21);
             v.setCompoundDrawablePadding(dp(14));
             return add(content, v, MATCH, 52);
+        }
+
+        // Let the system recycle long lists. The actions scroll with the items on short screens.
+        void items(ListAdapter adapter) {
+            scroll.removeView(content);
+            content.setPadding(dp(20), dp(12), dp(20), dp(6));
+            ListView list = new ListView(context);
+            list.setBackground(scroll.getBackground());
+            list.setDivider(null);
+            list.setPadding(0, 0, 0, dp(18));
+            list.addHeaderView(content, null, false);
+            list.setAdapter(adapter);
+            setContentView(list);
         }
 
         @Override public void show() {

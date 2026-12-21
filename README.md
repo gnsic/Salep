@@ -2,7 +2,7 @@
 
 Android 8 ve üzeri için Türkçe, çevrimdışı video düzenleyici.
 
-**[Salep 1.3 APK’yı indir](https://raw.githubusercontent.com/gnsic/Salep/refs/tags/v1.3/apk/Salep.apk)** · [Ekran görüntüsü](docs/salep.png)
+**[Salep 1.4 APK’yı indir](https://raw.githubusercontent.com/gnsic/Salep/refs/tags/v1.4/apk/Salep.apk)** · [Ekran görüntüsü](docs/salep.png)
 
 Önceki sürümü kaldırmadan APK’yı açıp **Güncelle** seçeneğine dokun. Böylece taslakların korunur.
 
@@ -10,8 +10,9 @@ Android 8 ve üzeri için Türkçe, çevrimdışı video düzenleyici.
 
 **Yeni proje** ile videoları seç veya **Yörünge** örneğini aç. Zaman çizelgesinde bir klibe dokun, düzenle ve ✓ ile uygula. İki parmakla zaman çizelgesini yakınlaştırabilirsin.
 
-- **Katman** ile oynatma çizgisinden başlayacak bir video, görsel, metin veya ses ekle. Her tür için iki bağımsız satır var. Aynı satıra art arda birden fazla parça koyabilirsin. Ana video projenin süresini belirler.
-- Şeride dokunarak katmanı seç. Başlangıcını değiştirmek için yatay sürükle veya **Zaman** aracını aç. Tüm satırları görmek için çizelgeyi yukarı veya aşağı kaydır.
+- **Katman** ile video, görsel, metin veya ses ekle. Sabit bir katman sınırı yok. Salep, parçanın tamamı için uygun bir boşluk bulursa o satırı kullanır. Gerekirse yeni bir satır açar. Ana video projenin süresini belirler.
+- Şeride dokunarak katmanı seç. Başlangıcını değiştirmek için yatay sürükle veya **Zaman** aracını aç. Satırlar arasında dikey kaydır.
+- Çift ok düğmesiyle aynı türdeki satırların sırasını değiştir. Aynı satırdaki parçaları üst üste getirmek için önce birini seçip **Parçayı yeni satıra al** seçeneğine dokun.
 - **Görsel** ve **metin** katmanlarını önizlemede taşı, iki parmakla boyutlandır. **Süre** ile görünme aralığını, **Yerleşim** ile konumu ve opaklığı ayarla. Yazıyı, rengini ve zeminini değiştirmek için **Metin** aracını aç.
 - **Ses** katmanında **Kırp → Kaynak** ile ses dosyasının istediğin bölümünü seç. **Ses** ile düzeyi ve açılıp kısılma sürelerini ayarla. Üst videolar sessiz başlar.
 - **Klibin metinleri → Metni katmana taşı** ile eski bir yazıyı bağımsız düzenleyebilirsin. Arka plan müziği için **Sesi katmana taşı** seçeneğini kullan. Şarkı tekrarlanıyorsa önce **Bir kez çal** seç.
@@ -19,6 +20,8 @@ Android 8 ve üzeri için Türkçe, çevrimdışı video düzenleyici.
 - **Dışa aktar** ile ayrı bir MP4 kaydet. H.264 ve destekli cihazlarda HEVC kullanabilirsin. Bit hızını elle seçtiğinde tahmini dosya boyutu gösterilir. Gerçek boyut görüntüye ve cihazın kodlayıcısına bağlıdır.
 
 Klipleri bölebilir, kopyalayabilir ve sıralayabilirsin. Hız, renk, ses düzeyi ve müzik ayarları da klip araçlarının yanında.
+
+Aynı anda oynatılabilecek veya dışa aktarılabilecek video ve ses sayısı telefonun belleğine ve medya çözücülerine bağlıdır. Gizlediğin görüntüler ve kapattığın sesler dışa aktarılan videoya dahil edilmez.
 
 Taslaklar kaynak dosyalara başvurur. Dosyaları taşımak veya silmek taslağın açılmasını engelleyebilir. Uygulamayı kaldırmak yerel taslakları siler. Android 10 ve üzerinde yeni videolar `Movies/Salep` klasörüne yazılır. Android 8 ve 9’da konumu sistem dosya seçicisinden seçersin.
 
