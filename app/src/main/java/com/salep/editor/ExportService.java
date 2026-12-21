@@ -21,10 +21,12 @@ import android.util.Log;
 
 import androidx.media3.common.MimeTypes;
 import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.DefaultEncoderFactory;
 import androidx.media3.transformer.ExportException;
 import androidx.media3.transformer.ExportResult;
 import androidx.media3.transformer.ProgressHolder;
 import androidx.media3.transformer.Transformer;
+import androidx.media3.transformer.VideoEncoderSettings;
 
 import java.io.IOException;
 import java.text.SimpleDateFormat;
@@ -38,17 +40,19 @@ public final class ExportService extends Service {
     // The service and UI share one main looper. Never keep an Activity after onStop.
     static final class Job {
         final Project project;
-        final int resolution, fps;
-        final boolean gallery;
+        final int resolution, fps, bitrate;
+        final boolean gallery, hevc;
         Uri output;
         int percent = -1;
         boolean done, cancelled;
-        String error;
+        String error, summary;
 
-        Job(Project p, int resolution, int fps, Uri destination) {
+        Job(Project p, int resolution, int fps, int bitrate, boolean hevc, Uri destination) {
             project = p.copy();
             this.resolution = resolution;
             this.fps = fps;
+            this.bitrate = bitrate;
+            this.hevc = hevc;
             gallery = destination == null;
             output = destination;
         }
@@ -126,14 +130,19 @@ public final class ExportService extends Service {
             }
             if (job.output == null) throw new IOException("Hedef oluşturulamadı");
             Composition composition = Montage.build(job.project, job.resolution, job.fps);
-            transformer = new Transformer.Builder(this)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+            Transformer.Builder builder = new Transformer.Builder(this)
+                    .setVideoMimeType(job.hevc ? MimeTypes.VIDEO_H265 : MimeTypes.VIDEO_H264)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
                     .setUsePlatformDiagnostics(false)
                     .setMuxerFactory(new ContentMuxer.Factory(getContentResolver()))
                     .setMaxDelayBetweenMuxerSamplesMs(60_000)
                     .addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition c, ExportResult result) {
+                            String codec = MimeTypes.VIDEO_H265.equals(result.videoMimeType) ? "HEVC"
+                                    : MimeTypes.VIDEO_H264.equals(result.videoMimeType) ? "H.264" : "Video";
+                            if (result.width > 0 && result.height > 0) {
+                                job.summary = result.width + " × " + result.height + "   ·   MP4 / " + codec;
+                            }
                             finish(result.videoFrameCount == 0 ? "Videoda okunabilir kare bulunamadı." : null);
                         }
 
@@ -141,7 +150,14 @@ public final class ExportService extends Service {
                             Log.e("Salep", "Dışa aktarma hatası", e);
                             finish(message(e));
                         }
-                    }).build();
+                    });
+            if (job.bitrate > 0) {
+                VideoEncoderSettings settings = new VideoEncoderSettings.Builder()
+                        .setBitrate(job.bitrate * 1_000_000).build();
+                builder.setEncoderFactory(new DefaultEncoderFactory.Builder(this)
+                        .setRequestedVideoEncoderSettings(settings).build());
+            }
+            transformer = builder.build();
             transformer.start(composition, job.output.toString());
             handler.postDelayed(this::update, 400);
         } catch (IOException | RuntimeException ex) {

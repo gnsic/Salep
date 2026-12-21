@@ -123,6 +123,18 @@ final class LibraryScreen extends Ui {
             clip.fps = 24;
             clip.width = 768;
             clip.height = 432;
+            if (i > 0) clip.entry = 500;
+            if (i == 0) {
+                clip.endZoom = 110;
+                Project.Title caption = new Project.Title();
+                caption.value = clip.name;
+                caption.from = 300;
+                caption.to = 2500;
+                caption.y = 87;
+                caption.size = 7;
+                caption.box = false;
+                clip.titles.add(caption);
+            }
             p.clips.add(clip);
         }
         return p;
@@ -160,6 +172,8 @@ final class LibraryScreen extends Ui {
     private void help() {
         Sheet s = new Sheet("Salep");
         add(s.content, body("Yeni proje ile bir veya daha fazla video seç. Zaman çizelgesinde düzenlemek istediğin klibe dokun. İki parmakla yakınlaştırabilir, oklarla kare kare ilerleyebilirsin."), MATCH, WRAP);
+        space(s.content, 14);
+        add(s.content, body("Kırp bölümünde tutamaçları sürükle. Metin altında Süre ile görünme aralığını, Konum ile yazının yerini ayarla. Kadraj içinde Hareket ile klibin başı ve sonu için farklı kadrajlar seç."), MATCH, WRAP);
         space(s.content, 18);
         add(s.content, label("Taslaklar", 17, TEXT, true), MATCH, 36);
         add(s.content, body("Değişiklikler bu cihazda kaydedilir. Düzenlemeye devam etmek için kaynak dosyaları taşıma veya silme. Uygulamayı kaldırmak taslakları da siler."), MATCH, WRAP);

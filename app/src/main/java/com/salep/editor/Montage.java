@@ -1,31 +1,19 @@
 package com.salep.editor;
 
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Typeface;
-import android.text.Layout;
-import android.text.StaticLayout;
-import android.text.TextPaint;
-
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
-import androidx.media3.common.OverlaySettings;
 import androidx.media3.common.SpeedParameters;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.GainProcessor;
 import androidx.media3.common.audio.SpeedProvider;
-import androidx.media3.effect.BitmapOverlay;
 import androidx.media3.effect.Brightness;
 import androidx.media3.effect.Contrast;
-import androidx.media3.effect.Crop;
 import androidx.media3.effect.HslAdjustment;
 import androidx.media3.effect.OverlayEffect;
 import androidx.media3.effect.Presentation;
 import androidx.media3.effect.RgbAdjustment;
 import androidx.media3.effect.ScaleAndRotateTransformation;
-import androidx.media3.effect.StaticOverlaySettings;
 import androidx.media3.transformer.Composition;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
@@ -45,14 +33,17 @@ final class Montage {
         int[] size = project.canvas(shortSide);
         List<EditedMediaItem> items = new ArrayList<>();
         boolean audio = false;
-        for (Project.Clip c : project.clips) {
+        long startUs = 0;
+        for (int i = 0; i < project.clips.size(); i++) {
+            Project.Clip c = project.clips.get(i);
             boolean audible = c.hasAudio && c.volume > 0;
             audio |= audible;
             EditedMediaItem.Builder clip = source(c, c.in, c.out)
                     .setRemoveAudio(!audible)
                     .setEffects(new Effects(audible
                             ? gain(c.volume, c.fadeIn, c.fadeOut, c.length()) : Collections.emptyList(),
-                            picture(c, size[0], size[1])));
+                            picture(c, size[0], size[1], startUs, project.fade(i), project.fade(i + 1))));
+            startUs += c.lengthUs();
             if (c.speed != 100) {
                 float factor = c.speed / 100f;
                 clip.setSpeed(new SpeedParameters(new SpeedProvider() {
@@ -126,17 +117,16 @@ final class Montage {
         return Collections.singletonList(new GainProcessor(gain));
     }
 
-    private static List<Effect> picture(Project.Clip c, int w, int h) {
+    private static List<Effect> picture(Project.Clip c, int w, int h, long startUs,
+                                        int intro, int outro) {
         List<Effect> fx = new ArrayList<>();
         if (c.rotation != 0 || c.mirror) {
             fx.add(new ScaleAndRotateTransformation.Builder().setScale(c.mirror ? -1 : 1, 1)
                     .setRotationDegrees(-c.rotation).build());
         }
-        if (c.zoom > 100) {
-            float edge = 100f / c.zoom;
-            fx.add(new Crop(-edge, edge, -edge, edge));
-        }
-        if (w != c.displayWidth() || h != c.displayHeight() || c.zoom > 100) {
+        if (c.zoom > 100 || c.endZoom > 0 || c.panX != 0 || c.panY != 0) {
+            fx.add(new Framing(c, startUs, w, h));
+        } else if (w != c.displayWidth() || h != c.displayHeight()) {
             fx.add(Presentation.createForWidthAndHeight(w, h, c.fill
                     ? Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP : Presentation.LAYOUT_SCALE_TO_FIT));
         }
@@ -147,60 +137,74 @@ final class Montage {
         if (c.saturation != 0) {
             fx.add(new HslAdjustment.Builder().adjustSaturation(c.saturation).build());
         }
-        if (!c.text.isEmpty()) {
-            fx.add(new OverlayEffect(Collections.singletonList(new Caption(c.copy(), w, h))));
+        for (Project.Title t : c.titles) {
+            if (!c.shows(t)) continue;
+            fx.add(new OverlayEffect(Collections.singletonList(new Titles(c, startUs, w, h))));
+            break;
         }
+        if (intro != 0 || outro != 0) fx.add(new Dip(startUs, c.lengthUs(), intro, outro));
         return fx;
     }
 
-    /** Render the text once, lazily on the processing thread, at the actual output resolution. */
-    private static final class Caption extends BitmapOverlay {
-        private final Project.Clip clip;
-        private final int width, height;
-        private final OverlaySettings settings;
-        private Bitmap image;
+    /** The same matrix handles a static crop and a move between two framing keyframes. */
+    private static final class Framing implements androidx.media3.effect.GlMatrixTransformation {
+        final float[] matrix = new float[16];
+        final Project.Clip clip;
+        final long startUs, lengthUs;
+        final int width, height;
+        float baseX, baseY;
 
-        Caption(Project.Clip c, int w, int h) {
-            clip = c;
-            width = w;
-            height = h;
-            int anchor = 1 - c.textPosition;
-            settings = new StaticOverlaySettings.Builder()
-                    .setOverlayFrameAnchor(0, anchor)
-                    .setBackgroundFrameAnchor(0, .84f * anchor).build();
+        Framing(Project.Clip clip, long startUs, int width, int height) {
+            this.clip = clip.copy();
+            this.startUs = startUs;
+            this.lengthUs = clip.lengthUs();
+            this.width = width;
+            this.height = height;
+            matrix[10] = matrix[15] = 1;
         }
 
-        @Override public OverlaySettings getOverlaySettings(long timeUs) { return settings; }
+        @Override public androidx.media3.common.util.Size configure(int inputWidth, int inputHeight) {
+            float ratio = ((float) inputWidth / inputHeight) / ((float) width / height);
+            baseX = clip.fill ? Math.max(1, ratio) : Math.min(1, ratio);
+            baseY = baseX / ratio;
+            return new androidx.media3.common.util.Size(width, height);
+        }
 
-        @Override public Bitmap getBitmap(long timeUs) {
-            if (image != null) return image;
-            TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-            paint.setColor(COLORS[clip.textColor]);
-            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            float size = Math.min(width, height) * clip.textSize / 100f;
-            StaticLayout lines;
-            do {
-                paint.setTextSize(size);
-                int wrap = Math.max(1, Math.min((int) (width * .84f),
-                        (int) Math.ceil(Layout.getDesiredWidth(clip.text, paint)) + 1));
-                lines = StaticLayout.Builder.obtain(clip.text, 0, clip.text.length(), paint, wrap)
-                        .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).build();
-                size *= .92f;
-            } while (lines.getHeight() > height * .66f && size > 4);
-            int pad = Math.max(1, Math.round(paint.getTextSize() * .32f));
-            image = Bitmap.createBitmap(lines.getWidth() + 2 * pad, lines.getHeight() + pad * 2,
-                    Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(image);
-            if (clip.textBox) {
-                Paint backing = new Paint(Paint.ANTI_ALIAS_FLAG);
-                backing.setColor(clip.textColor == COLORS.length - 1 ? 0xe6ffffff : 0xb0000000);
-                canvas.drawRoundRect(0, 0, image.getWidth(), image.getHeight(), pad / 2f, pad / 2f, backing);
-            } else {
-                paint.setShadowLayer(pad * .45f, 0, 1, 0xbb000000);
-            }
-            canvas.translate(pad, pad);
-            lines.draw(canvas);
-            return image;
+        @Override public float[] getGlMatrixArray(long timeUs) {
+            float t = clip.endZoom == 0 ? 0 : Math.min(1, Math.max(0, (float) (timeUs - startUs) / lengthUs));
+            float scale = (clip.zoom + (clip.endZoom - clip.zoom) * t) / 100f;
+            float x = (clip.panX + (clip.endX - clip.panX) * t) / 100f;
+            float y = (clip.panY + (clip.endY - clip.panY) * t) / 100f;
+            matrix[0] = baseX * scale;
+            matrix[5] = baseY * scale;
+            matrix[12] = -x * Math.max(0, matrix[0] - 1);
+            matrix[13] = y * Math.max(0, matrix[5] - 1);
+            return matrix;
+        }
+    }
+
+    /** Dip to black or white. Media3 combines this with adjacent colour operations on the GPU. */
+    private static final class Dip implements androidx.media3.effect.RgbMatrix {
+        final float[] matrix = new float[16];
+        final long startUs, lengthUs, introUs, outroUs;
+
+        Dip(long startUs, long lengthUs, int intro, int outro) {
+            this.startUs = startUs;
+            this.lengthUs = lengthUs;
+            introUs = intro * 1000L;
+            outroUs = outro * 1000L;
+            matrix[15] = 1;
+        }
+
+        @Override public float[] getMatrix(long timeUs, boolean useHdr) {
+            long local = Project.clamp(timeUs - startUs, 0, lengthUs);
+            boolean first = local <= lengthUs / 2;
+            long duration = first ? introUs : outroUs;
+            float amount = duration == 0 ? 1 : Math.min(1f,
+                    (float) (first ? local : lengthUs - local) / Math.abs(duration));
+            matrix[0] = matrix[5] = matrix[10] = amount;
+            matrix[12] = matrix[13] = matrix[14] = duration < 0 ? 1f - amount : 0;
+            return matrix;
         }
     }
 }

@@ -20,7 +20,7 @@ final class Editor extends Ui implements Timeline.Listener {
     private final History history = new History();
     private final LinearLayout header, workspace, viewer, transport, lower, track, soundtrack;
     private final ScrollView palette;
-    private final TextView title, current, total, music, zoom;
+    private final TextView title, metadata, current, total, music, zoom;
     private final Timeline timeline;
     private final ImageView undo, redo, play, expand;
     private final LinearLayout volumeTool;
@@ -39,9 +39,12 @@ final class Editor extends Ui implements Timeline.Listener {
         header = add(view, row(), MATCH, 58);
         pad(header, 4, 0);
         add(header, icon(R.drawable.ic_back, "Projelere dön", TEXT, host::library), 44, 46);
-        title = weight(header, label("", 16, TEXT, true), MATCH);
-        title.setTooltipText("Yeniden adlandır");
-        tap(title, Color.TRANSPARENT, 9, () -> {
+        LinearLayout info = weight(header, column(), MATCH);
+        info.setGravity(Gravity.CENTER_VERTICAL);
+        title = add(info, label("", 16, TEXT, true), MATCH, 23);
+        metadata = add(info, label("", 11, MUTED, false), MATCH, 17);
+        info.setTooltipText("Yeniden adlandır");
+        tap(info, Color.TRANSPARENT, 9, () -> {
             pause();
             host.input("Proje adı", this.project.name, 48, false, name -> {
                 this.project.name = name;
@@ -67,7 +70,7 @@ final class Editor extends Ui implements Timeline.Listener {
         transport = add(viewer, row(), MATCH, 60);
         pad(transport, 10, 0);
         LinearLayout times = weight(transport, column(), WRAP);
-        current = add(times, label("", 14, TEXT, true), MATCH, 20);
+        current = add(times, label("", 14, ACCENT, true), MATCH, 20);
         total = add(times, label("", 11, MUTED, false), MATCH, 17);
         current.setTypeface(Typeface.MONOSPACE);
         total.setTypeface(Typeface.MONOSPACE);
@@ -102,7 +105,13 @@ final class Editor extends Ui implements Timeline.Listener {
         music.setTextSize(13);
         pad(music, 12, 0);
         space(soundtrack, 7);
-        zoom = add(soundtrack, button("", PANEL, MUTED, timeline::toggleZoom), WRAP, 40);
+        ImageView copy = icon(R.drawable.ic_copy, "Kopyala", TEXT, () -> edit(Project::duplicate));
+        copy.setBackground(ripple(PANEL, 10));
+        pad(copy, 10, 10);
+        add(soundtrack, copy, 46, 40);
+        space(soundtrack, 7);
+        zoom = add(soundtrack, button("", PANEL, TEXT, timeline::toggleZoom), WRAP, 40);
+        zoom.setTooltipText("Zaman çizelgesini yakınlaştır");
         zoom.setTextSize(12);
         decorate(zoom, R.drawable.ic_zoom, MUTED, 17);
         pad(zoom, 12, 0);
@@ -120,8 +129,8 @@ final class Editor extends Ui implements Timeline.Listener {
         LinearLayout second = weight(grid, row(), MATCH);
         weight(second, tool(R.drawable.ic_crop, "Kadraj", () -> tool(ToolPanel.CROP)), MATCH);
         weight(second, tool(R.drawable.ic_text, "Metin", () -> tool(ToolPanel.TEXT_TOOL)), MATCH);
+        weight(second, tool(R.drawable.ic_transition, "Geçiş", () -> tool(ToolPanel.TRANSITION)), MATCH);
         weight(second, tool(R.drawable.ic_reorder, "Sırala", () -> tool(ToolPanel.ORDER)), MATCH);
-        weight(second, tool(R.drawable.ic_copy, "Kopyala", () -> edit(Project::duplicate)), MATCH);
         weight(second, tool(R.drawable.ic_trash, "Sil", this::remove), MATCH);
         update();
         layout();
@@ -206,15 +215,16 @@ final class Editor extends Ui implements Timeline.Listener {
             int idx = timeline.cursor(p.cursor);
             if (idx != lastSelected) {
                 lastSelected = idx;
-                zoom.setText((idx + 1) + " / " + p.clips.size());
+                int[] size = p.canvas(0);
+                metadata.setText(size[0] + " × " + size[1] + "  ·  " + (idx + 1) + "/" + p.clips.size());
                 Project.Clip clip = p.clips.get(idx);
                 ((ImageView) volumeTool.getChildAt(0)).setImageResource(
                         !clip.hasAudio || clip.volume == 0 ? R.drawable.ic_mute : R.drawable.ic_volume);
             }
-        }
+        } else panel.position();
     }
 
-    private void seek(long ms) {
+    void seek(long ms) {
         position(ms);
         preview.seek(display().cursor);
     }
@@ -230,6 +240,9 @@ final class Editor extends Ui implements Timeline.Listener {
     @Override public void onScrubStart() { preview.scrub(true); }
     @Override public void onScrub(long ms) { seek(ms); }
     @Override public void onScrubEnd() { preview.scrub(false); }
+    @Override public void onZoom(float scale) {
+        zoom.setText(speed(Math.round(scale * 10) * 10));
+    }
 
     private void update() {
         title.setText(project.name);
@@ -340,6 +353,7 @@ final class Editor extends Ui implements Timeline.Listener {
 
     void finishTool(boolean accept) {
         pause();
+        preview.stage.setOnTouchListener(null);
         ToolPanel old = panel;
         panel = null;
         lower.removeView(old.view);
@@ -352,7 +366,7 @@ final class Editor extends Ui implements Timeline.Listener {
             persist();
         }
         update();
-        if (!accept && old.changed) preview.change(false);
+        if (preview.closeTitles() || (!accept && old.changed)) preview.change(false);
         else if (!old.changed) preview.seek(project.cursor);
     }
 }

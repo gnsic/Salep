@@ -73,6 +73,8 @@ public final class MainActivity extends Activity {
             restoringId = state.getString("project");
             exports.resolution = state.getInt("resolution");
             exports.fps = state.getInt("fps");
+            exports.bitrate = state.getInt("bitrate");
+            exports.hevc = state.getBoolean("hevc");
         }
         ExportService.Job job = ExportService.current();
         if (job != null) {
@@ -154,6 +156,8 @@ public final class MainActivity extends Activity {
         }
         out.putInt("resolution", exports.resolution);
         out.putInt("fps", exports.fps);
+        out.putInt("bitrate", exports.bitrate);
+        out.putBoolean("hevc", exports.hevc);
     }
 
     @Override protected void onDestroy() {
@@ -310,7 +314,7 @@ public final class MainActivity extends Activity {
         thumbnails.stop();
         try {
             ExportService.start(this, new ExportService.Job(editor.project, exports.resolution,
-                    exports.fps, destination));
+                    exports.fps, exports.bitrate, exports.hevc, destination));
         } catch (RuntimeException e) {
             toast("Dışa aktarma hizmeti başlatılamadı.");
         }

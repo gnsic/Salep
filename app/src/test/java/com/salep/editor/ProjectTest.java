@@ -46,6 +46,68 @@ public class ProjectTest {
         assertEquals(frame, p.current().sourceAt(p.cursor));
     }
 
+    @Test public void legacyCaptionMigratesOnceAndKeepsItsStyle() {
+        Project.Clip clip = new Gson().fromJson(
+                "{\"duration\":8000,\"in\":1000,\"out\":6000,\"text\":\"Merhaba\","
+                        + "\"textPosition\":0,\"textSize\":7,\"textColor\":2,\"textBox\":false}",
+                Project.Clip.class);
+        clip.upgradeText();
+        clip.upgradeText();
+        assertEquals(1, clip.titles.size());
+        Project.Title t = clip.titles.get(0);
+        assertEquals("Merhaba", t.value);
+        assertEquals(0, t.from);
+        assertEquals(8000, t.to);
+        assertEquals(6, t.y);
+        assertEquals(2, t.color);
+        assertEquals(7, t.size);
+        assertFalse(t.box);
+    }
+
+    @Test public void splitPreservesMotionAndCopiesOnlyVisibleTitles() {
+        Project p = video();
+        Project.Clip left = p.current();
+        left.entry = 500;
+        left.endZoom = 180;
+        left.panX = -40;
+        left.endX = 80;
+        for (long from : new long[]{1000, 2000, 3000}) {
+            Project.Title t = new Project.Title();
+            t.from = from;
+            t.to = from + 2000;
+            left.titles.add(t);
+        }
+        p.cursor = 1000;
+        assertTrue(p.split());
+        Project.Clip right = p.current();
+        assertEquals(120, left.endZoom);
+        assertEquals(-10, left.endX);
+        assertEquals(left.endZoom, right.zoom);
+        assertEquals(left.endX, right.panX);
+        assertEquals(180, right.endZoom);
+        assertEquals(500, left.entry);
+        assertEquals(0, right.entry);
+        assertEquals(2, left.titles.size());
+        assertEquals(2, right.titles.size());
+        assertEquals(500, right.localAt(right.titles.get(0).to));
+        right.titles.get(0).value = "Yeni";
+        assertEquals("", left.titles.get(1).value);
+    }
+
+    @Test public void transitionsNeverOverlapAfterTrimmingOrSpeedChanges() {
+        Project p = video();
+        p.duplicate();
+        p.transition(0, 3000);
+        p.transition(1, -2000);
+        p.transition(2, 1000);
+        p.current().out = 1500;
+        p.current().speed = 400;
+        assertEquals(2000, p.fade(0));
+        assertEquals(-62, p.fade(1));
+        assertEquals(62, p.fade(2));
+        assertEquals(1000, p.copy().outro);
+    }
+
     @Test public void moveAndUndoKeepClipsIndependent() {
         Project p = video();
         p.music = new Project.Music();

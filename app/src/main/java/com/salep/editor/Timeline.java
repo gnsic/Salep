@@ -21,6 +21,7 @@ final class Timeline extends View {
         void onScrubStart();
         void onScrub(long ms);
         void onScrubEnd();
+        void onZoom(float scale);
     }
 
     private static final long[] STEPS = {100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000,
@@ -32,6 +33,7 @@ final class Timeline extends View {
     private final RectF box = new RectF();
     private final Rect source = new Rect();
     private final Path path = new Path();
+    private final Path shade = new Path();
     private final ScaleGestureDetector pinch;
     private final Runnable redraw = this::invalidate;
     private Project project;
@@ -68,6 +70,7 @@ final class Timeline extends View {
         project = p;
         duration = p.duration();
         if (zoom > maxZoom()) zoom = maxZoom();
+        listener.onZoom(zoom);
         cursor(p.cursor);
     }
 
@@ -97,6 +100,7 @@ final class Timeline extends View {
     private void changeZoom(float value, float anchor) {
         long focus = at(anchor);
         zoom = Math.max(1, Math.min(maxZoom(), value));
+        listener.onZoom(zoom);
         offset = bound(focus - (anchor - 8 * d) / scale());
         invalidate();
     }
@@ -111,7 +115,7 @@ final class Timeline extends View {
             long end = start + c.length();
             float left = x(start), right = x(end);
             if (left > getWidth()) break;
-            if (right >= 0) drawClip(canvas, c, left, right, top, bottom, index == selected);
+            if (right >= 0) drawClip(canvas, c, left, right, top, bottom, index);
             start = end;
         }
         float pos = x(cursor);
@@ -163,7 +167,8 @@ final class Timeline extends View {
     }
 
     private void drawClip(Canvas canvas, Project.Clip clip, float left, float right,
-                          float top, float bottom, boolean active) {
+                          float top, float bottom, int index) {
+        boolean active = index == selected;
         float w = Math.max(d, right - left - 2 * d);
         float radius = Math.min(6 * d, w / 4);
         box.set(left + d, top, left + d + w, bottom);
@@ -196,8 +201,21 @@ final class Timeline extends View {
             canvas.drawBitmap(frame, source, box, paint);
         }
         if (!active) canvas.drawColor(0x41000000);
-        if (w > 46*d && (clip.speed != 100 || !clip.text.isEmpty() || (clip.hasAudio && clip.volume == 0))) {
-            String badge = clip.speed != 100 ? speed(clip.speed) : !clip.text.isEmpty() ? "T" : "Sessiz";
+        drawDip(canvas, project.fade(index), left, top, bottom, 1);
+        drawDip(canvas, project.fade(index + 1), right, top, bottom, -1);
+        boolean titled = false;
+        for (Project.Title t : clip.titles) {
+            if (!clip.shows(t)) continue;
+            titled = true;
+            float a = left + (float) (clip.localAt(t.from) * scale());
+            float b = left + (float) (clip.localAt(t.to) * scale());
+            paint.setColor(0x99000000);
+            canvas.drawRect(a, bottom - 10*d, b, bottom - 4*d, paint);
+            paint.setColor(0xffa1dafa);
+            canvas.drawRect(a + d, bottom - 9*d, Math.max(a + 2*d, b - d), bottom - 5*d, paint);
+        }
+        if (w > 46*d && (clip.speed != 100 || titled || (clip.hasAudio && clip.volume == 0))) {
+            String badge = clip.speed != 100 ? speed(clip.speed) : titled ? "T" : "Sessiz";
             paint.setTextSize(10*d);
             paint.setColor(0xc0101113);
             float x = Math.max(left, 0) + 6*d;
@@ -213,6 +231,17 @@ final class Timeline extends View {
             canvas.drawPath(path, paint);
             paint.setStyle(Paint.Style.FILL);
         }
+    }
+
+    private void drawDip(Canvas canvas, int fade, float x, float top, float bottom, int direction) {
+        if (fade == 0) return;
+        shade.rewind();
+        shade.moveTo(x, top);
+        shade.lineTo(x, bottom);
+        shade.lineTo(x + direction * (float) (Math.abs(fade) * scale()), bottom);
+        shade.close();
+        paint.setColor(fade > 0 ? 0xc0000000 : 0xc0ffffff);
+        canvas.drawPath(shade, paint);
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {

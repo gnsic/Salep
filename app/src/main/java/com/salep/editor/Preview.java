@@ -28,6 +28,8 @@ final class Preview extends Ui implements Player.Listener {
     private final TextView error;
     private CompositionPlayer player;
     private boolean active, dirty, replacing;
+    private long stopAt = Long.MAX_VALUE;
+    private Titles.Live titles;
     final FrameLayout stage;
 
     Preview(Editor editor) {
@@ -57,7 +59,22 @@ final class Preview extends Ui implements Player.Listener {
             p.width = width;
             p.height = height;
             surface.setLayoutParams(p);
+            if (titles != null) titles.setLayoutParams(new FrameLayout.LayoutParams(p));
         }
+    }
+
+    Titles.Live editTitles(int index) {
+        titles = new Titles.Live(editor, index);
+        stage.addView(titles, 1, new FrameLayout.LayoutParams((FrameLayout.LayoutParams) surface.getLayoutParams()));
+        if (!editor.display().clips.get(index).titles.isEmpty()) change(false);
+        return titles;
+    }
+
+    boolean closeTitles() {
+        if (titles == null) return false;
+        stage.removeView(titles);
+        titles = null;
+        return true;
     }
 
     void resume() {
@@ -101,6 +118,10 @@ final class Preview extends Ui implements Player.Listener {
         error.setVisibility(View.GONE);
         resize();
         Project p = editor.display();
+        if (titles != null) {
+            p = p.copy();
+            p.clips.get(titles.index).titles.clear();
+        }
         try {
             replacing = player != null;
             if (player == null) {
@@ -119,9 +140,17 @@ final class Preview extends Ui implements Player.Listener {
     }
 
     void pause() {
+        stopAt = Long.MAX_VALUE;
         if (player != null && player.getPlayWhenReady()) player.pause();
         main.removeCallbacks(tick);
         editor.playState(false);
+    }
+
+    void playRange(long start, long end) {
+        pause();
+        editor.seek(start);
+        toggle();
+        stopAt = end;
     }
 
     void toggle() {
@@ -152,7 +181,14 @@ final class Preview extends Ui implements Player.Listener {
 
     private void update() {
         if (player == null || !player.isPlaying()) return;
-        editor.position(player.getCurrentPosition());
+        long position = player.getCurrentPosition();
+        if (position >= stopAt) {
+            long end = stopAt;
+            pause();
+            editor.seek(end);
+            return;
+        }
+        editor.position(position);
         main.postDelayed(tick, 40);
     }
 
@@ -166,6 +202,7 @@ final class Preview extends Ui implements Player.Listener {
         }
         boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
         if (ended && player.getPlayWhenReady()) {
+            stopAt = Long.MAX_VALUE;
             editor.position(editor.display().duration());
             player.pause();
         }

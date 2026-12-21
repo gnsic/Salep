@@ -2,6 +2,7 @@ package com.salep.editor;
 
 import android.graphics.Color;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -14,12 +15,16 @@ import java.util.function.IntFunction;
 
 final class ToolPanel extends Ui {
     static final int TRIM = 0, SPEED = 1, AUDIO = 2, COLOR = 3, CROP = 4, TEXT_TOOL = 5,
-            ORDER = 6, MUSIC = 7;
-    private static final String[] TITLES = {"Kırp", "Hız", "Ses", "Renk", "Kadraj", "Metin", "Sırala", "Müzik"};
+            ORDER = 6, MUSIC = 7, TRANSITION = 8;
+    private static final String[] TITLES = {"Kırp", "Hız", "Ses", "Renk", "Kadraj", "Metin", "Sırala", "Müzik", "Geçiş"};
     private final Editor editor;
     private final int type, index;
     private final LinearLayout body;
-    private TextView trimLength;
+    private Range range;
+    private Project.Title selected;
+    private Titles.Live titles;
+    private int tab, cut;
+    private boolean lastFrame;
     private final Project.Clip clip;
     private final long sourceTime;
     final LinearLayout view;
@@ -59,14 +64,30 @@ final class ToolPanel extends Ui {
     }
 
     void open() {
+        cut = index > 0 && index == draft.clips.size() - 1 ? index : index + 1;
+        if (type == TRANSITION) {
+            previewCut();
+            editor.seek(draft.cursor);
+        }
+        if (type == TEXT_TOOL) {
+            titles = editor.preview.editTitles(index);
+            for (Project.Title t : clip.titles) {
+                if (!clip.shows(t)) continue;
+                if (selected == null) selected = t;
+                if (sourceTime >= t.from && sourceTime < t.to) selected = t;
+            }
+            if (selected != null) showSelected();
+        }
         controls();
-        if (type == TEXT_TOOL && clip.text.isEmpty()) editCaption();
+        if (type == TEXT_TOOL && selected == null) editCaption(null);
     }
 
     private void controls() {
         body.removeAllViews();
+        range = null;
+        editor.preview.stage.setOnTouchListener(null);
         switch (type) {
-            case TRIM -> trim();
+            case TRIM -> range = new Range(null);
             case SPEED -> speedControls();
             case AUDIO -> audio();
             case COLOR -> colors();
@@ -74,12 +95,33 @@ final class ToolPanel extends Ui {
             case TEXT_TOOL -> text();
             case ORDER -> order();
             case MUSIC -> music();
+            case TRANSITION -> transition();
         }
     }
 
+    void position() {
+        if (range != null) range.strip.position(sourceNow());
+        if (titles != null) titles.position();
+    }
+
+    private long sourceNow() { return clip.sourceAt(draft.cursor - draft.start(index)); }
+    private long frame() { return Math.max(1, Math.round(1000 / Math.max(1, clip.fps))); }
+
     private void modified() {
         changed = true;
-        if (type != ORDER && type != MUSIC && draft.currentIndex() != index) draft.cursor = draft.start(index);
+        if (titles != null) {
+            editor.pause();
+            if (selected != null && tab != 1) showSelected();
+            if (titles.needsSeek()) editor.seek(draft.cursor);
+            if (tab == 0) titles.refresh();
+            else titles.invalidate();
+            return;
+        }
+        if (type == CROP && tab == 1 && clip.endZoom > 0) {
+            draft.anchor(index, lastFrame ? clip.out - frame() : clip.in);
+        } else if (type != ORDER && type != MUSIC && draft.currentIndex() != index) {
+            draft.cursor = draft.start(index);
+        }
         editor.previewChanges();
     }
 
@@ -91,16 +133,23 @@ final class ToolPanel extends Ui {
             case COLOR -> clip.brightness = clip.contrast = clip.saturation = clip.warmth = 0;
             case CROP -> {
                 clip.zoom = 100;
+                clip.panX = clip.panY = clip.endZoom = clip.endX = clip.endY = 0;
                 clip.rotation = draft.ratio = 0;
                 clip.mirror = clip.fill = false;
+                lastFrame = false;
             }
             case TEXT_TOOL -> {
-                clip.text = "";
-                clip.textColor = 0;
-                clip.textPosition = 2;
-                clip.textSize = 5;
-                clip.textBox = true;
+                if (selected == null) return;
+                tab = 0;
+                selected.x = 50;
+                selected.y = 94;
+                selected.size = 5;
+                selected.color = 0;
+                selected.box = true;
+                selected.from = clip.in;
+                selected.to = clip.out;
             }
+            case TRANSITION -> draft.transition(cut, 0);
         }
         draft.anchor(index, sourceTime);
         controls();
@@ -109,7 +158,7 @@ final class ToolPanel extends Ui {
 
     private SeekBar slider(String name, int min, int max, int value, IntFunction<String> format,
                            IntConsumer action) {
-        LinearLayout line = add(body, row(), MATCH, 50);
+        LinearLayout line = add(body, row(), MATCH, 46);
         add(line, label(name, 14, TEXT, false), 78, MATCH);
         SeekBar slider = weight(line, new SeekBar(context), MATCH);
         slider.setContentDescription(name);
@@ -132,57 +181,80 @@ final class ToolPanel extends Ui {
         return slider;
     }
 
-    private void trim() {
-        trimEdge(true);
-        trimEdge(false);
-        trimLength = add(body, label("Seçili süre   " + exact(clip.length()), 13, MUTED, false), MATCH, 32);
-        trimLength.setGravity(Gravity.CENTER);
-    }
+    /** Both tools edit source times, even when the clip has a speed adjustment. */
+    private final class Range implements RangeStrip.Listener {
+        final Project.Title title;
+        final long low, high;
+        final RangeStrip strip;
+        final TextView start, end, length;
 
-    private void trimEdge(boolean start) {
-        LinearLayout head = add(body, row(), MATCH, 41);
-        String title = start ? "Başlangıç" : "Bitiş";
-        weight(head, label(title, 15, TEXT, true), MATCH);
-        TextView value = add(head, label(exact(start ? clip.in : clip.out), 15, ACCENT, true), WRAP, MATCH);
-        space(head, 14);
-        add(head, button("Burada kes", CONTROL, TEXT, () -> {
-            long pos = clip.sourceAt(draft.cursor - draft.start(index));
-            markTrim(start, pos);
-            controls();
-        }), WRAP, 36);
-        LinearLayout strip = add(body, row(), MATCH, 44);
-        long step = Math.max(1, Math.round(1000 / Math.max(1, clip.fps)));
-        add(strip, icon(R.drawable.ic_previous, title + " bir kare geri", MUTED, () -> {
-            markTrim(start, (start ? clip.in : clip.out) - step);
-            controls();
-        }), 44, 44);
-        SeekBar slider = weight(strip, new SeekBar(context), MATCH);
-        slider.setMax((int) Math.min(Integer.MAX_VALUE, clip.duration));
-        slider.setProgress((int) (start ? clip.in : clip.out));
-        slider.setContentDescription(title);
-        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int n, boolean user) {
-                if (!user) return;
-                markTrim(start, n);
-                value.setText(exact(start ? clip.in : clip.out));
-                trimLength.setText("Seçili süre   " + exact(clip.length()));
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) { editor.pause(); }
-            @Override public void onStopTrackingTouch(SeekBar bar) {
-                bar.setProgress((int) (start ? clip.in : clip.out));
-            }
-        });
-        add(strip, icon(R.drawable.ic_next, title + " bir kare ileri", MUTED, () -> {
-            markTrim(start, (start ? clip.in : clip.out) + step);
-            controls();
-        }), 44, 44);
-    }
+        Range(Project.Title title) {
+            this.title = title;
+            low = title == null ? 0 : clip.in;
+            high = title == null ? clip.duration : clip.out;
+            length = title == null ? add(body, label("", 14, MUTED, true), MATCH, 33) : null;
+            strip = add(body, new RangeStrip(editor, clip, low, high, this), MATCH, title == null ? 76 : 55);
+            space(body, 4);
+            start = endpoint(true);
+            end = endpoint(false);
+            refresh();
+        }
 
-    private void markTrim(boolean start, long ms) {
-        if (start) clip.in = Project.clamp(ms, 0, clip.out - Project.MIN_CLIP);
-        else clip.out = Project.clamp(ms, clip.in + Project.MIN_CLIP, clip.duration);
-        draft.anchor(index, start ? clip.in : Math.max(clip.in, clip.out - Math.round(1000 / Math.max(1, clip.fps))));
-        modified();
+        private long from() { return title == null ? clip.in : Math.max(low, title.from); }
+        private long to() { return title == null ? clip.out : Math.min(high, title.to); }
+
+        private TextView endpoint(boolean left) {
+            String name = left ? "Başlangıç" : "Bitiş";
+            LinearLayout line = add(body, row(), MATCH, 44);
+            LinearLayout time = weight(line, column(), MATCH);
+            time.setGravity(Gravity.CENTER_VERTICAL);
+            add(time, label(name, 11, MUTED, false), MATCH, 16);
+            TextView value = add(time, label("", 14, TEXT, true), MATCH, 21);
+            tap(time, Color.TRANSPARENT, 6, () -> scrub(left ? from() : Math.max(from(), to() - frame())));
+            add(line, icon(R.drawable.ic_previous, name + " bir kare geri", TEXT,
+                    () -> edge(left, (left ? from() : to()) - frame())), 44, 44);
+            add(line, icon(R.drawable.ic_next, name + " bir kare ileri", TEXT,
+                    () -> edge(left, (left ? from() : to()) + frame())), 44, 44);
+            space(line, 10);
+            TextView mark = add(line, button("Burada", CONTROL, TEXT,
+                    () -> edge(left, sourceNow())), 82, 38);
+            mark.setContentDescription(name + " noktasını burada ayarla");
+            return value;
+        }
+
+        private void refresh() {
+            strip.selection(from(), to());
+            strip.position(sourceNow());
+            start.setText(exact(title == null ? from() : clip.localAt(from())));
+            end.setText(exact(title == null ? to() : clip.localAt(to())));
+            if (length != null) length.setText("Seçili süre    " + exact(clip.length()));
+        }
+
+        @Override public void edge(boolean left, long time) {
+            long a = from(), b = to();
+            long minimum = Math.min(Project.MIN_CLIP, b - a);
+            if (left) a = Project.clamp(time, low, b - minimum);
+            else b = Project.clamp(time, a + minimum, high);
+            long target = left ? a : Math.max(a, b - frame());
+            if (a == from() && b == to()) {
+                scrub(target);
+                return;
+            }
+            if (title == null) {
+                clip.in = a;
+                clip.out = b;
+            } else if (left) title.from = a;
+            else title.to = b;
+            draft.anchor(index, target);
+            refresh();
+            modified();
+        }
+
+        @Override public void scrub(long sourceTime) {
+            editor.pause();
+            draft.anchor(index, sourceTime);
+            editor.seek(draft.cursor);
+        }
     }
 
     private void speedControls() {
@@ -238,13 +310,32 @@ final class ToolPanel extends Ui {
         slider("Sıcaklık", -100, 100, clip.warmth, signed, n -> clip.warmth = n);
     }
 
+    private void tabs(String... names) {
+        add(body, choices(names, tab, choice -> {
+            tab = choice;
+            editor.pause();
+            if (type == CROP && tab == 1 && clip.endZoom > 0) {
+                draft.anchor(index, lastFrame ? clip.out - frame() : clip.in);
+                editor.seek(draft.cursor);
+            }
+            if (type == TEXT_TOOL && tab != 1) showSelected();
+            controls();
+        }), MATCH, 40);
+        space(body, 8);
+    }
+
     private void crop() {
-        add(body, label("Proje oranı", 14, MUTED, true), MATCH, 30);
+        tabs("Oran ve yön", "Hareket");
+        if (tab == 1) {
+            motion();
+            return;
+        }
+        add(body, label("Proje oranı", 13, MUTED, true), MATCH, 27);
         add(body, choices(Project.RATIOS, draft.ratio, choice -> {
             draft.ratio = choice;
             modified();
-        }), MATCH, 43);
-        space(body, 12);
+        }), MATCH, 42);
+        space(body, 10);
         LinearLayout line = add(body, row(), MATCH, 44);
         weight(line, choices(new String[]{"Sığdır", "Doldur"}, clip.fill ? 1 : 0, choice -> {
             clip.fill = choice == 1;
@@ -266,39 +357,246 @@ final class ToolPanel extends Ui {
         mirror.setBackground(ripple(clip.mirror ? TINT : CONTROL, 10));
         add(line, mirror, 51, MATCH);
         space(body, 8);
-        slider("Yakınlık", 100, 300, clip.zoom, n -> "%" + n, n -> clip.zoom = n);
+        if (clip.endZoom == 0) {
+            slider("Yakınlık", 100, 300, clip.zoom, n -> "%" + n, n -> clip.zoom = n);
+        } else {
+            add(body, button("Hareketi oynat", CONTROL, TEXT, this::playClip), MATCH, 42);
+        }
     }
 
-    private void editCaption() {
+    private void playClip() {
+        long start = draft.start(index);
+        editor.preview.playRange(start, start + clip.length() - 1);
+    }
+
+    private void motion() {
+        LinearLayout row = add(body, row(), MATCH, 42);
+        weight(row, choices(new String[]{"Sabit", "Başlangıç", "Bitiş"},
+                clip.endZoom == 0 ? 0 : lastFrame ? 2 : 1, choice -> {
+                    editor.pause();
+                    boolean wasStatic = clip.endZoom == 0;
+                    lastFrame = choice == 2;
+                    if (choice == 0) {
+                        clip.endZoom = clip.endX = clip.endY = 0;
+                    } else if (wasStatic) {
+                        clip.endZoom = clip.zoom <= 280 ? clip.zoom + 20 : clip.zoom - 20;
+                        clip.endX = clip.panX;
+                        clip.endY = clip.panY;
+                    }
+                    draft.anchor(index, lastFrame ? clip.out - frame() : clip.in);
+                    if (wasStatic || choice == 0) modified();
+                    else editor.seek(draft.cursor);
+                    controls();
+                }), MATCH);
+        space(row, 4);
+        add(row, icon(R.drawable.ic_play, "Hareketi oynat", ACCENT, this::playClip), 42, 42);
+        space(body, 4);
+        SeekBar[] pan = new SeekBar[2];
+        int[] canvas = draft.canvas(0);
+        float aspect = ((float) clip.displayWidth() / clip.displayHeight()) / ((float) canvas[0] / canvas[1]);
+        float base = clip.fill ? Math.max(1, aspect) : Math.min(1, aspect);
+        IntConsumer enablePan = zoom -> {
+            float width = base * zoom / 100;
+            enabled(pan[0], width > 1.001f);
+            enabled(pan[1], width / aspect > 1.001f);
+        };
+        int zoom = lastFrame ? clip.endZoom : clip.zoom;
+        slider("Yakınlık", 100, 300, zoom, n -> "%" + n, n -> {
+            if (lastFrame) clip.endZoom = n;
+            else clip.zoom = n;
+            enablePan.accept(n);
+        });
+        pan[0] = slider("Yatay", -100, 100, lastFrame ? clip.endX : clip.panX, String::valueOf, n -> {
+            if (lastFrame) clip.endX = n;
+            else clip.panX = n;
+        });
+        pan[1] = slider("Dikey", -100, 100, lastFrame ? clip.endY : clip.panY, String::valueOf, n -> {
+            if (lastFrame) clip.endY = n;
+            else clip.panY = n;
+        });
+        enablePan.accept(zoom);
+    }
+
+    private void transition() {
+        int count = draft.clips.size();
+        add(body, choices(new String[]{
+                index == 0 ? "Video başı" : index + " → " + (index + 1),
+                index + 1 == count ? "Video sonu" : (index + 1) + " → " + (index + 2)
+        }, cut - index, choice -> {
+            editor.pause();
+            cut = index + choice;
+            previewCut();
+            editor.seek(draft.cursor);
+            controls();
+        }), MATCH, 43);
+        space(body, 12);
+        int value = draft.transition(cut);
+        int max = draft.maxTransition(cut);
+        int duration = Math.min(Math.abs(value), max);
+        int sign = Integer.signum(value);
+        add(body, choices(new String[]{"Kesme", "Siyah", "Beyaz"},
+                value == 0 ? 0 : value > 0 ? 1 : 2, choice -> {
+                    int length = duration == 0 ? Math.min(600, max) : duration;
+                    draft.transition(cut, choice == 0 ? 0 : choice == 1 ? length : -length);
+                    previewCut();
+                    modified();
+                    controls();
+                }), MATCH, 43);
+        space(body, 8);
+        if (value == 0) {
+            add(body, label("Yumuşak geçiş için bir renk seç.", 14, MUTED, false), MATCH, 46);
+        } else {
+            int steps = (max + 49) / 50;
+            SeekBar bar = slider("Süre", 1, steps, (duration + 49) / 50,
+                    n -> String.valueOf(Math.min(n * 50, max) / 1000f).replace('.', ',') + " sn", n -> {
+                        draft.transition(cut, sign * Math.min(n * 50, max));
+                        previewCut();
+                    });
+            enabled(bar, steps > 1);
+        }
+        space(body, 8);
+        add(body, button("Geçişi oynat", CONTROL, TEXT, () -> {
+            long at = draft.start(cut);
+            long span = Math.max(800, Math.abs(draft.fade(cut)) + 450);
+            long start = cut == 0 ? 0 : Math.max(draft.start(cut - 1), at - span);
+            long end = cut == count ? at : Math.min(draft.start(cut + 1), at + span);
+            editor.preview.playRange(start, end - 1);
+        }), MATCH, 44);
+    }
+
+    private void previewCut() {
+        long distance = Math.max(1, Math.abs(draft.fade(cut)) / 2);
+        if (draft.fade(cut) == 0) distance = Math.min(clip.length() / 2, Math.max(1, frame() * 100 / clip.speed));
+        draft.cursor = draft.start(cut) + (cut == index ? distance : -distance);
+    }
+
+    private void showSelected() {
+        long now = sourceNow();
+        if (now >= selected.from && now < selected.to && draft.currentIndex() == index) return;
+        draft.anchor(index, Math.max(clip.in, selected.from));
+        editor.seek(draft.cursor);
+    }
+
+    private void editCaption(Project.Title existing) {
         editor.pause();
-        editor.host.input("Klip metni", clip.text, 100, true, value -> {
-            clip.text = value;
+        editor.host.input(existing == null ? "Metin ekle" : "Metni düzenle",
+                existing == null ? "" : existing.value, 140, true, value -> {
+            if (value.isEmpty()) return;
+            selected = existing;
+            if (selected == null) {
+                selected = new Project.Title();
+                selected.from = Project.clamp(sourceNow(), clip.in, clip.out - Project.MIN_CLIP);
+                selected.to = Math.min(clip.out, selected.from + 3000);
+                for (Project.Title other : clip.titles) {
+                    if (other.from < selected.to && other.to > selected.from && other.y > 75) {
+                        selected.y = 6;
+                        break;
+                    }
+                }
+                clip.titles.add(selected);
+                tab = 0;
+            }
+            selected.value = value;
+            tab = 0;
+            showSelected();
             controls();
             modified();
         });
     }
 
+    private void selectCaption() {
+        editor.pause();
+        Sheet sheet = new Sheet("Metinler");
+        for (Project.Title t : clip.titles) {
+            if (!clip.shows(t)) continue;
+            String time = exact(clip.localAt(t.from));
+            sheet.option(R.drawable.ic_text, time + "    " + t.value, t == selected ? ACCENT : TEXT, () -> {
+                selected = t;
+                showSelected();
+                controls();
+            });
+        }
+        sheet.show();
+    }
+
     private void text() {
-        LinearLayout heading = add(body, row(), MATCH, 44);
-        TextView field = weight(heading, button(clip.text.isEmpty() ? "Metin ekle" : clip.text,
-                CONTROL, TEXT, this::editCaption), MATCH);
+        if (selected == null) {
+            add(body, button("Metin ekle", CONTROL, TEXT, () -> editCaption(null)), MATCH, 48);
+            return;
+        }
+        LinearLayout heading = add(body, row(), MATCH, 42);
+        int n = 0, pos = 0;
+        for (Project.Title t : clip.titles) {
+            if (!clip.shows(t)) continue;
+            n++;
+            if (t == selected) pos = n;
+        }
+        if (n > 1) {
+            TextView count = add(heading, button(pos + "/" + n, TINT, ACCENT, this::selectCaption), WRAP, MATCH);
+            count.setMinimumWidth(dp(44));
+            count.setTooltipText("Metin seç");
+            space(heading, 6);
+        }
+        TextView field = weight(heading, button(selected.value, CONTROL, TEXT, () -> editCaption(selected)), MATCH);
         field.setGravity(Gravity.CENTER_VERTICAL);
         decorate(field, R.drawable.ic_rename, MUTED, 18);
-        if (!clip.text.isEmpty()) {
-            space(heading, 5);
-            add(heading, icon(R.drawable.ic_trash, "Metni kaldır", RED, () -> {
-                clip.text = "";
-                controls();
-                modified();
-            }), 44, 44);
-        }
-        space(body, 12);
-        add(body, choices(new String[]{"Üst", "Orta", "Alt"}, clip.textPosition, choice -> {
-            clip.textPosition = choice;
+        space(heading, 4);
+        add(heading, icon(R.drawable.ic_plus, "Metin ekle", ACCENT, () -> editCaption(null)), 44, MATCH);
+        add(heading, icon(R.drawable.ic_trash, "Metni kaldır", RED, () -> {
+            clip.titles.remove(selected);
+            tab = 0;
+            selected = null;
+            for (Project.Title t : clip.titles) if (clip.shows(t)) selected = t;
+            if (selected != null) showSelected();
+            controls();
             modified();
-        }), MATCH, 42);
-        slider("Boyut", 3, 10, clip.textSize, n -> "%" + n, n -> clip.textSize = n);
-        LinearLayout swatches = add(body, row(), MATCH, 44);
+        }), 44, MATCH);
+        space(body, 6);
+        tabs("Biçim", "Süre", "Konum");
+        if (tab == 1) range = new Range(selected);
+        else if (tab == 2) placement();
+        else style();
+    }
+
+    private void placement() {
+        add(body, label("Önizlemede sürükleyerek konumlandır.", 13, MUTED, false), MATCH, 34);
+        SeekBar x = slider("Yatay", 0, 100, selected.x, n -> "%" + n, n -> selected.x = n);
+        SeekBar y = slider("Dikey", 0, 100, selected.y, n -> "%" + n, n -> selected.y = n);
+        editor.preview.stage.setOnTouchListener(new View.OnTouchListener() {
+            float startX, startY;
+            int initialX, initialY;
+
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    editor.pause();
+                    showSelected();
+                    startX = e.getX();
+                    startY = e.getY();
+                    initialX = selected.x;
+                    initialY = selected.y;
+                } else if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                    int dx = Math.round((e.getX() - startX) * 100 / titles.travel(selected, true));
+                    int dy = Math.round((e.getY() - startY) * 100 / titles.travel(selected, false));
+                    x.setProgress(initialX + dx);
+                    y.setProgress(initialY + dy);
+                    if (selected.x == x.getProgress() && selected.y == y.getProgress()) return true;
+                    selected.x = x.getProgress();
+                    selected.y = y.getProgress();
+                    modified();
+                }
+                return true;
+            }
+        });
+    }
+
+    private void style() {
+        int pos = selected.y == 6 ? 0 : selected.y == 50 ? 1 : selected.y == 94 ? 2 : -1;
+        add(body, choices(new String[]{"Üst", "Orta", "Alt"}, pos, choice -> {
+            selected.y = choice == 0 ? 6 : choice == 1 ? 50 : 94;
+            modified();
+        }), MATCH, 41);
+        slider("Boyut", 3, 12, selected.size, n -> "%" + n, n -> selected.size = n);
+        LinearLayout swatches = add(body, row(), MATCH, 43);
         String[] names = {"Beyaz", "Sarı", "Turkuaz", "Pembe", "Siyah"};
         for (int i = 0; i < Montage.COLORS.length; i++) {
             int choice = i;
@@ -306,19 +604,19 @@ final class ToolPanel extends Ui {
             item.setGravity(Gravity.CENTER);
             item.setContentDescription(names[i]);
             tap(item, Color.TRANSPARENT, 18, () -> {
-                clip.textColor = choice;
+                selected.color = choice;
                 controls();
                 modified();
             });
             ImageView check = image(R.drawable.ic_check, i == 4 ? TEXT : INK);
-            if (clip.textColor != choice) check.setImageDrawable(null);
+            if (selected.color != choice) check.setImageDrawable(null);
             check.setBackground(solid(Montage.COLORS[i], 16));
             pad(check, 6, 6);
             add(item, check, 31, 31);
         }
         space(swatches, 6);
-        add(swatches, button("Zemin", clip.textBox ? TINT : CONTROL, clip.textBox ? ACCENT : TEXT, () -> {
-            clip.textBox = !clip.textBox;
+        add(swatches, button("Zemin", selected.box ? TINT : CONTROL, selected.box ? ACCENT : TEXT, () -> {
+            selected.box = !selected.box;
             controls();
             modified();
         }), 74, 42);
