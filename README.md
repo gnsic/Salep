@@ -2,7 +2,7 @@
 
 Android 8 ve üzeri için Türkçe, çevrimdışı video düzenleyici.
 
-**[Salep 1.0 APK’yı indir](https://github.com/gnsic/Salep/releases/download/v1.0/Salep.apk)** · [Ekran görüntüsü](docs/salep.png)
+**[Salep 1.0 APK’yı indir](https://raw.githubusercontent.com/gnsic/Salep/refs/tags/v1.0/apk/Salep.apk)** · [Ekran görüntüsü](docs/salep.png)
 
 Klipleri bölebilir, kırpabilir ve sıralayabilirsin. Hızı, kadrajı ve renkleri ayarlayabilir, metin ve müzik ekleyebilirsin.
 

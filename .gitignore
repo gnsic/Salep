@@ -7,5 +7,6 @@ local.properties
 *.keystore
 *.p12
 *.apk
+!/apk/Salep.apk
 *.apk.idsig
 *.aab
